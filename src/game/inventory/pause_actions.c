@@ -18,6 +18,8 @@
 #include "../../state/game_profile.h"
 #include "../hud/hud_runtime.h"
 #include "../options/options_menu_model.h"
+#include "../gauntlet/gauntlet_runtime.h"
+#include "audio_abi.h"
 
 /* SGDK pad low byte. */
 #define PAD_UP    0x01u
@@ -83,6 +85,12 @@ static const char *entry_text(unsigned char i)
     default:
         return s_confirm ? "PRESS A AGAIN" : "SAVE AND QUIT";
     }
+}
+
+const char *pause_actions_label(unsigned char i, unsigned char *focused)
+{
+    *focused = (unsigned char)(s_list_focus && s_index == i);
+    return entry_text(i);
 }
 
 unsigned short pause_actions_cell(unsigned char nes_row, unsigned char col)
@@ -201,9 +209,70 @@ static void music_help(void)
                   options_music_help(s_music_cursor, line), 0u);
 }
 
+/* Gauntlet (user 2026-11-05): one SONG selector, RANDOM (GG_FLAG_MUSIC 0,
+ * the default: a new song each floor) then every audio_area_song_name
+ * track; the change plays at once and keeps playing after unpause. */
+#define GG_MUSIC_SONG_ROW  0u
+#define GG_MUSIC_BACK_ROW  1u
+#define GG_MUSIC_VALUE_COL 9u
+
+static void gg_music_row(unsigned char row)
+{
+    unsigned short cells[32];
+    unsigned char sp = (row == s_music_cursor) ? 1u : 0u;
+    cells_blank(cells);
+    if (row == GG_MUSIC_SONG_ROW) {
+        cells_text(cells, OPT_LABEL_COL, "SONG", sp);
+        cells_text(cells, GG_MUSIC_VALUE_COL,
+                   GG_FLAG_MUSIC ? audio_area_song_name(GG_FLAG_MUSIC) : "RANDOM", sp);
+    } else {
+        cells_text(cells, OPT_LABEL_COL, "BACK", sp);
+    }
+    inventory_pause_write_row((unsigned char)(MUSIC_BODY_ROW + row * 2u), cells);
+}
+
+static void gg_music_draw(void)
+{
+    page_clear();
+    page_line(OPT_TITLE_ROW, 9u, "GAUNTLET MUSIC", 1u);
+    gg_music_row(GG_MUSIC_SONG_ROW);
+    gg_music_row(GG_MUSIC_BACK_ROW);
+    page_line(MUSIC_HELP_ROW, OPT_LABEL_COL, "LEFT RIGHT PICK A SONG", 0u);
+    page_line((unsigned char)(MUSIC_HELP_ROW + 1u), OPT_LABEL_COL, "RANDOM PLAYS A NEW SONG", 0u);
+    page_line((unsigned char)(MUSIC_HELP_ROW + 2u), OPT_LABEL_COL, "ON EVERY FLOOR", 0u);
+    page_line(MUSIC_HINT_ROW, OPT_LABEL_COL, "B BACK", 0u);
+}
+
+static void gg_music_tick(unsigned char pressed)
+{
+    unsigned char old = s_music_cursor, n, v;
+    if ((pressed & (PAD_B | PAD_C)) ||
+        (s_music_cursor == GG_MUSIC_BACK_ROW && (pressed & (PAD_A | PAD_START)))) {
+        s_page = PAGE_OPTIONS;
+        options_draw();
+        return;
+    }
+    if (pressed & PAD_UP) s_music_cursor = GG_MUSIC_SONG_ROW;
+    if (pressed & PAD_DOWN) s_music_cursor = GG_MUSIC_BACK_ROW;
+    if (s_music_cursor == GG_MUSIC_SONG_ROW && (pressed & (PAD_LEFT | PAD_RIGHT | PAD_A))) {
+        n = audio_area_song_count();
+        v = GG_FLAG_MUSIC > n ? 0u : GG_FLAG_MUSIC;
+        if (pressed & PAD_LEFT) v = v ? (unsigned char)(v - 1u) : n;
+        else v = v >= n ? 0u : (unsigned char)(v + 1u);
+        GG_FLAG_MUSIC = v;
+        audio_music_refresh_area();
+        gg_music_row(GG_MUSIC_SONG_ROW);
+    }
+    if (old != s_music_cursor) {
+        gg_music_row(old);
+        gg_music_row(s_music_cursor);
+    }
+}
+
 static void music_draw(void)
 {
     unsigned char r;
+    if (gg_active()) { gg_music_draw(); return; }
     page_clear();
     page_line(OPT_TITLE_ROW, 10u, "REMIX MUSIC", 1u);
     for (r = 0u; r < OPTIONS_MUSIC_ROW_COUNT; ++r) music_row(r);
@@ -273,6 +342,7 @@ static void options_tick(unsigned char pressed)
 static void music_tick(unsigned char pressed)
 {
     unsigned char old = s_music_cursor, r;
+    if (gg_active()) { gg_music_tick(pressed); return; }
     if ((pressed & (PAD_B | PAD_C)) ||
         (s_music_cursor == OPTIONS_MUSIC_BACK_ROW && (pressed & (PAD_A | PAD_START)))) {
         s_page = PAGE_OPTIONS;

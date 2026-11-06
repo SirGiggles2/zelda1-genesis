@@ -6,6 +6,7 @@
  */
 
 #include "uw_person_dispatch.h"
+#include "cave_dispatch.h"
 #include <stdint.h>
 #include "platform_abi.h"
 #include "../../state/game_profile.h"
@@ -33,6 +34,7 @@
 #include "room_state.h"             /* ROOM_OBJ_STUN_TIMER, ROOM_TRANSFER_BUF_SELECT */
 #include "enemy_state.h"            /* ENEMY_STATUE_PERSON_FIREBALLS */
 #include "progress_state.h"         /* FRAME_COUNTER, CUR_LEVEL */
+#include "../gauntlet/gauntlet_runtime.h" /* gg_bag_quiver */
 
 /* Z_01.asm UnderworldPersonTextSelectorsB[8]. drain at
  * uw_person_runtime.c:35. */
@@ -96,6 +98,10 @@ void uw_person_update_life_or_money_state_0(void)
 void uw_person_check_person_blocking(void)
 {
     /* drain at uw_person_runtime.c:116-122. */
+    /* The custom boss arena has no cave person or reserved NPC area. */
+    if (game_profile_is_remix() && cave_current_id() == CAVE_ID_MAUSOLEUM) {
+        return;
+    }
     if ((unsigned char)OBJ_TILE_Y(0) >= 0x8Eu) {
         return;
     }
@@ -240,7 +246,8 @@ void uw_person_update_complex_state_sense_link(void)
      * Drained C: uw_person_update_complex_state_sense_link.
      * Coverage: FULL(native paid upgrades,10->20->30 and refill).
      * Stance: EXTEND the existing one-shot person/room-flag lifecycle. */
-    const unsigned char max_bombs = (unsigned char)(
+    /* Gauntlet Bag and Quiver: the cap stays 99 (refill only). */
+    const unsigned char max_bombs = gg_bag_quiver() ? GG_BAG_QUIVER_CAP : (unsigned char)(
         (unsigned char)LINK_MAX_HEARTS + (game_profile_is_remix() ? 10u : 4u));
     LINK_MAX_HEARTS = max_bombs;
     LINK_BOMB_COUNT = max_bombs;

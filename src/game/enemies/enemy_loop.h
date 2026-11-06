@@ -90,6 +90,9 @@ void enemy_loop_force_spawn_typed(unsigned int slot,
                                   unsigned char y,
                                   unsigned char dir);
 
+void enemy_loop_prepare_mausoleum_boss(unsigned int slot);
+unsigned short enemy_loop_mausoleum_boss_distance(unsigned int slot, short x, short y);
+
 /* Diagnostic accessors for the slot iterator (used by probes). */
 unsigned int  enemy_loop_alive_count(void);
 unsigned char enemy_loop_get_type(unsigned int slot);

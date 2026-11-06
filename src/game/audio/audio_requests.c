@@ -2,6 +2,7 @@
 #include "platform_abi.h"
 #include "../../abi/audio_abi.h"
 #include "../../state/game_profile.h"
+#include "../../../data/audio/sfx_pcm_remix_recorder.h"
 
 /* T-127: NES sound requests -> Genesis PCM, the only place gameplay sound
  * is started.
@@ -36,6 +37,8 @@
 #define CH_EFFECT 3u
 #define CH_TUNE0  4u
 #define CH_TUNE1  2u
+/* A distinct owner value lets a reset stop the exact PCM across profile changes. */
+#define TUNE1_REMIX_RECORDER 0x11u
 
 /* Effect bit -> (PCM id, length in frames). */
 static const unsigned char k_effect_id[6]     = { 72u, 73u, 74u, 71u, 75u, 76u };
@@ -47,12 +50,20 @@ static unsigned char s_sample_id, s_sample_channel;
 static unsigned char s_effect, s_effect_frames;
 static unsigned char s_tune0, s_tune1;          /* playing request bit, 0 = none */
 static unsigned short s_tune0_frames, s_tune1_frames;
+/* T-315: pending Remix Master Sword fanfare (1 = start on next consume). */
+static volatile unsigned char s_master_sword_request;
 
 static unsigned char lowest_bit(unsigned char v)
 {
     unsigned char i = 0u;
     while ((v & 1u) == 0u) { v >>= 1; ++i; }
     return i;
+}
+
+static unsigned char tune1_pcm_id(unsigned char tune)
+{
+    if (tune == TUNE1_REMIX_RECORDER) return SFX_PCM_REMIX_RECORDER_ID;
+    return (unsigned char)(84u + lowest_bit(tune));
 }
 
 /* T-192 NES source: Z_01.asm:SilenceAllSound clears Tune0/Tune1;
@@ -65,7 +76,7 @@ void audio_requests_silence_tunes(void)
     if (s_tune0 != 0u)
         audio_pcm_stop((unsigned char)(77u + lowest_bit(s_tune0)), CH_TUNE0);
     if (s_tune1 != 0u)
-        audio_pcm_stop((unsigned char)(84u + lowest_bit(s_tune1)), CH_TUNE1);
+        audio_pcm_stop(tune1_pcm_id(s_tune1), CH_TUNE1);
     s_tune0 = s_tune1 = 0u;
     s_tune0_frames = s_tune1_frames = 0u;
 }
@@ -133,9 +144,18 @@ static void drive_tunes(void)
          * Silence the song before starting the death PCM. This request
          * belongs to this NMI consumer, never the legacy VBlank poll. */
         if (r1 & 0x80u) audio_music_play(0u);
-        s_tune1 = (unsigned char)(1u << b);
-        s_tune1_frames = sfx_pcm_tune_frames[7u + b];
-        audio_pcm_play((unsigned char)(84u + b), 8u, CH_TUNE1);
+        /* NES source: Z_00.asm DriveTune1, recorder request $10.
+         * Drained C: this Tune1 owner and the registered PCM adapter.
+         * Coverage: Remix sound selection only.
+         * Stance: EXTEND with the user-authored six-note melody. */
+        if (b == 4u && game_profile_is_remix()) {
+            s_tune1 = TUNE1_REMIX_RECORDER;
+            s_tune1_frames = sfx_pcm_remix_recorder_frames;
+        } else {
+            s_tune1 = (unsigned char)(1u << b);
+            s_tune1_frames = sfx_pcm_tune_frames[7u + b];
+        }
+        audio_pcm_play(tune1_pcm_id(s_tune1), 8u, CH_TUNE1);
     } else if (s_tune1 != 0u) {
         if (--s_tune1_frames == 0u) {
             if (s_tune1 == 0x40u) {                /* Game Over repeats */
@@ -164,9 +184,21 @@ static void drive_tunes(void)
     }
 }
 
+/* T-315 NES source: none (Remix-only reveal cue). Drained C: this request
+ * consumer + audio_adapter one-shot continuation. Coverage: Remix event
+ * music. Stance: EXTEND; Original never sets the request. */
+void audio_request_master_sword_song(void)
+{
+    if (game_profile_is_remix()) s_master_sword_request = 1u;
+}
+
 void audio_requests_consume(void)
 {
     drive_sample();
     drive_effect();
     drive_tunes();
+    if (s_master_sword_request) {
+        s_master_sword_request = 0u;
+        audio_music_play_master_sword();
+    }
 }

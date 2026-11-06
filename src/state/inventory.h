@@ -189,7 +189,11 @@ void inventory_rupee_tick(unsigned char frame_counter);
 
 /* Convenience: queue rupees to credit/debit through the rolling tick. */
 void inventory_rupee_credit(unsigned char count);
+/* Credit a large award directly to the authoritative wallet (999 in Redux,
+ * 255 in Original), settling older queued transactions first. */
+void inventory_rupee_credit_immediate(unsigned short count);
 void inventory_rupee_debit(unsigned char count);
+void inventory_rupee_debit_immediate(unsigned short count);
 
 /* Plan v5b T2.7 — heart-container pickup. Mirrors NES Z_01.asm:4538
  * @TakeHeartContainer: max += 1 + cur += 1, capped at $0F (16). Kicks

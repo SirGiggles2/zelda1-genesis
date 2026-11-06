@@ -1,3 +1,4 @@
+#include "../room/mausoleum_boss.h"
 /* link_collision_dispatch.c — native link-collision subsystem dispatch
  * (Phase 4).
  *
@@ -5,6 +6,7 @@
  * Drain provenance: src/oracle/combat/link_collision_runtime.c.
  */
 
+#include "../room/mausoleum.h"
 #include "link_collision_dispatch.h"
 #include <stdint.h>
 #include "platform_abi.h"
@@ -185,13 +187,15 @@ void link_collision_begin_shove(unsigned int monster_slot)
 void link_collision_harm_link(unsigned int monster_slot)
 {
     /* drain at link_collision_runtime.c:48-58. */
+    if (mausoleum_boss_contact(monster_slot)) return;
     link_collision_begin_shove(monster_slot);
     COMBAT_HARM_FLAG =
         (uint8_t)((unsigned char)COMBAT_HARM_FLAG + 1u);
     const unsigned char mtype = (unsigned char)MON_TYPE(monster_slot);
     /* drain reads ObjTypeToDamagePoints[mtype] without bounds-check;
      * MON_TYPE values are constrained to defined enemy types <= 92. */
-    const unsigned char tbl = k_obj_type_to_damage_points[mtype];
+    unsigned char tbl = k_obj_type_to_damage_points[mtype];
+    if (mtype == 0x1Eu && (mausoleum_guard(monster_slot) || mausoleum_boss_role(monster_slot))) tbl *= 2u;
     COMBAT_THRESHOLD_X = (uint8_t)(tbl & 0x0Fu);
     COMBAT_THRESHOLD_Y = (uint8_t)(tbl & 0xF0u);
     link_collision_link_be_harmed(monster_slot);
@@ -215,6 +219,13 @@ void link_collision_check_link_collision_preinit(unsigned int monster_slot)
     COMBAT_HITBOX_Y = (uint8_t)((unsigned char)OBJ_Y(0) + 8u);
     COMBAT_THRESHOLD_X = 9u;
     COMBAT_THRESHOLD_Y = 9u;
+    if (mausoleum_boss_role(monster_slot)) {
+        const unsigned char scale = mausoleum_boss_scale(monster_slot);
+        ENEMY_GLEEOK_NECK_Y_PTR_LO = (unsigned char)(OBJ_X(monster_slot) + 8u);
+        ENEMY_GLEEOK_NECK_Y_PTR_HI = (unsigned char)(OBJ_Y(monster_slot) + 16u - 8u * scale);
+        COMBAT_THRESHOLD_X = (unsigned char)(9u + 8u * (scale - 1u));
+        COMBAT_THRESHOLD_Y = COMBAT_THRESHOLD_X;
+    }
     if (!collision_do_objects_collide_with_thresholds()) {
         return;
     }
@@ -224,7 +235,11 @@ void link_collision_check_link_collision_preinit(unsigned int monster_slot)
     }
     ROOM_MONSTER_COLLISION_COUNT =
         (uint8_t)((unsigned char)ROOM_MONSTER_COLLISION_COUNT + 1u);
-    if (mtype == 0x56u || mtype == 0x5Au) {
+    /* Z_01 CheckLinkCollision: Fireball2 ($56) and $5A ignore every NES
+     * shield. T-265 Gauntlet gold shield (InvMagicShield 2, MD Remix only)
+     * parries them too; the fireball owner then destroys the shot. */
+    if ((mtype == 0x56u || mtype == 0x5Au) &&
+        (unsigned char)LINK_SHIELD_BLOCK_FLAG < 2u) {
         link_collision_harm_link(monster_slot);
         return;
     }
@@ -331,6 +346,8 @@ static inline void check_party_link_collision(unsigned int slot, unsigned char p
 static inline __attribute__((always_inline)) unsigned char check_monster_weapon_collisions(
     unsigned int monster_slot, unsigned char melee_only, unsigned char player)
 {
+    if (mausoleum_boss_role(monster_slot) == MB_AIR ||
+        mausoleum_boss_role(monster_slot) == MB_DORMANT) return 0u;
     world_get_object_middle(monster_slot);
     /* T-418: extra owners reach Bubbles through this battery. Other
      * weapons retain the monster's ordinary status-bit immunity. */
@@ -399,6 +416,11 @@ static inline __attribute__((always_inline)) void check_monster_collisions(
 {
     /* drain at link_collision_runtime.c:100-128. */
     if (party_monster_phase_is_inactive(monster_slot, player)) return;
+    if (mausoleum_boss_role(monster_slot) == MB_AIR ||
+        mausoleum_boss_role(monster_slot) == MB_DORMANT) {
+        check_party_link_collision(monster_slot, player);
+        return;
+    }
     /* NES source: Z_04.asm:UpdatePeahat/UpdateFlyingGhini.
      * Drained C: enemy_flyer_bridge.c:enrt_update_peahat/flying_ghini.
      * Coverage: FULL party weapon/body admission; P1 uses world tails.

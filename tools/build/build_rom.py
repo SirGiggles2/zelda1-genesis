@@ -21,7 +21,7 @@ NESDATA_SOURCES = frozenset(nesdata_sources.registered_sources())
 
 SGDK = ROOT / "sgdk"
 LIB = SGDK / "lib"
-PROJ = ROOT / "build" / "rom_project"
+PROJ = ROOT / "build" / os.environ.get("ZELDA_DEBUG_OBJECT_DIR", "rom_project")
 OUT = PROJ / "out"
 ROM_RAW = OUT / "Zelda_raw.md"
 ROM_OUT = ROOT / "builds" / "Zelda.md"
@@ -95,6 +95,10 @@ LTO_CFLAGS = ["-flto"]
 if os.environ.get("ZELDA_DEBUG_INFO") == "1":
     CFLAGS += ["-g"]
 LTO_LINK_FLAGS = [
+    "-Wl,--undefined=g_native_debug_descriptor",
+    "-Wl,--undefined=scene_workspace_probe_reuse",
+    "-Wl,--undefined=scene_workspace_probe_timeout",
+    "-Wl,--undefined=scene_workspace_probe_reset",
     "-flto",
     "-flto-partition=none",
     "-O3",
@@ -142,10 +146,16 @@ INCS = [
 ]
 
 TITLE_C_SOURCES = [
+    ("src/game/debug/title_debug.c", "title_debug.o"),
     ("src/sgdk_adapter/render_adapter.c", "render_adapter.o"),
     # Phase 10.3 audio link, VBlank tick slice + XGM SFX path.
     ("src/sgdk_adapter/audio_vblank_hook.c", "audio_vblank_hook.o"),
     ("src/sgdk_adapter/frame_pipeline.c", "frame_pipeline.o"),
+    ("src/sgdk_adapter/scene_handoff.c", "scene_handoff.o"),
+    ("src/sgdk_adapter/scene_handoff_probe.c", "scene_handoff_probe.o"),
+    ("src/state/scene_workspace.c", "scene_workspace.o"),
+    ("src/state/native_debug_layout.c", "native_debug_layout.o"),
+    ("src/state/probes/scene_workspace_probe.c", "scene_workspace_probe.o"),
     ("src/sgdk_adapter/controller_adapter.c", "controller_adapter.o"),
     ("src/game/input/controller_runtime.c", "controller_runtime.o"),
     ("src/sgdk_adapter/audio_adapter.c",    "audio_adapter.o"),
@@ -153,11 +163,14 @@ TITLE_C_SOURCES = [
     ("data/audio/sfx_pcm_stairs.c",         "sfx_pcm_stairs.o"),
     ("data/audio/sfx_pcm_noise.c",          "sfx_pcm_noise.o"),   # NES noise effects (tools/audio/synth_noise_sfx.py)
     ("data/audio/sfx_pcm_tunes.c",          "sfx_pcm_tunes.o"),   # NES square tunes (tools/audio/synth_square_sfx.py)
+    ("data/audio/sfx_pcm_remix_recorder.c", "sfx_pcm_remix_recorder.o"),
     # OW/UW themes: XGC binaries (xgmtool output) dispatched via
     # src/sgdk_adapter/audio_adapter.c::audio_music_play(SONG_OW=$01) →
     # XGM_startPlay(*_theme_xgm).
     ("data/audio_music/ow_theme_xgm.c",     "ow_theme_xgm.o"),
     ("data/audio_music/post_ganon_lullaby_xgm.c", "post_ganon_lullaby_xgm.o"),
+    # T-315 Remix Master Sword reveal fanfare (tools/audio/build_master_sword_song.py).
+    ("data/audio_music/master_sword_fanfare_xgm.c", "master_sword_fanfare_xgm.o"),
     ("data/audio_music/uw_theme_xgm.c",     "uw_theme_xgm.o"),
     # Alternate underworld theme (Cyberdeous), picked in Options > UW MUSIC.
     ("data/audio_music/uw_theme_cyberdeous_xgm.c", "uw_theme_cyberdeous_xgm.o"),
@@ -195,6 +208,7 @@ TITLE_C_SOURCES = [
 ROOMROM_C_SOURCES = [
     ("src/game/cave/cave_dispatch.c", "cave_dispatch.o"),
     ("src/game/cave/cave_entrance.c", "cave_entrance.o"),
+    ("src/game/cave/cave_remix_shop.c", "cave_remix_shop.o"),
     ("src/game/world/world_dispatch.c", "world_dispatch.o"),
     ("src/game/world/startup_triangle.c", "world_startup_triangle.o"),
     ("src/game/world/circle_transition.c", "world_circle_transition.o"),
@@ -207,6 +221,8 @@ ROOMROM_C_SOURCES = [
     ("src/game/combat/collision_dispatch.c", "collision_dispatch.o"),
     ("src/game/combat/terrain_query.c", "terrain_query.o"),
     ("src/game/room/room_dispatch.c", "room_dispatch.o"),
+    ("src/game/room/mausoleum.c", "mausoleum.o"),
+    ("src/game/room/mausoleum_boss.c", "mausoleum_boss.o"),
     ("src/game/hud/hud_dispatch.c", "hud_dispatch.o"),
     ("src/game/items/weapon_dispatch.c", "weapon_dispatch.o"),
     ("src/game/combat/targeting_dispatch.c", "targeting_dispatch.o"),
@@ -278,6 +294,7 @@ ROOMROM_C_SOURCES = [
     ("src/game/dungeon/door_state.c",  "dungeon_door_state.o"),
     ("src/game/world/render/sprite_render.c", "world_sprite_render.o"),
     ("src/game/world/render/mp_sprite_runtime.c", "mp_sprite_runtime.o"),  # Phase 12.2 promoted (SGDK-1 clean)
+    ("src/game/world/render/ground_shadow.c", "ground_shadow.o"),  # T-263 optional MD Remix footprints
     ("src/game/combat/combat_runtime.c", "combat_runtime.o"),  # Phase 12.2 promoted (SGDK-1 cleanup)
     ("src/game/combat/sword_runtime.c", "sword_runtime.o"),
     # Phase 12.2 family 3: items promoted to src/game/items/.
@@ -286,6 +303,8 @@ ROOMROM_C_SOURCES = [
     ("src/game/items/bomb.c",      "items_bomb.o"),
     ("src/game/items/combo_input.c", "items_combo_input.o"),  # T-260 Remix B+C combo resolver
     ("src/game/items/combo_recipes.c", "items_combo_recipes.o"),  # T-260 recipe gate/charge
+    ("src/game/items/combo_effects.c", "items_combo_effects.o"),
+    ("src/game/items/combo_art.c", "items_combo_art.o"),
     ("src/game/items/combo_burst.c", "items_combo_burst.o"),  # T-260 arrow-burst bomb pool
     ("src/game/items/combo_party.c", "items_combo_party.o"),  # T-260 1-4P combo input glue
     ("src/game/items/arrow_diag_chr.c", "items_arrow_diag_chr.o"),  # T-260 user diagonal arrow art
@@ -294,6 +313,7 @@ ROOMROM_C_SOURCES = [
     ("src/game/inventory/item_ring_runtime.c", "item_ring_runtime.o"),
     ("src/game/inventory/pause_actions.c", "pause_actions.o"),          # T-256 Remix pause actions
     ("src/game/inventory/pause_map.c", "pause_map.o"),              # T-257 Remix pause Hyrule map
+    ("src/game/inventory/gauntlet_sheet.c", "gauntlet_sheet.o"),    # T-438 Gauntlet pause sheet
     ("src/game/inventory/inventory_palette.c", "inventory_palette.o"),  # L4 Phase 7 v2 CRAM swap
     ("src/game/inventory/inventory_tilemap.c", "inventory_tilemap.o"),  # V2.1 NES subscreen NT blob
     ("src/game/inventory/inventory_sprite_chr.c", "inventory_sprite_chr.o"),  # live subscreen item icons
@@ -331,6 +351,14 @@ ROOMROM_C_SOURCES = [
     # Task 5.9: item-room manifest + accessor + pickup wrapper
     ("engine/data/uw_item_rooms.c", "uw_item_rooms.o"),
     ("src/game/dungeon/item_room_meta.c", "dungeon_item_room_meta.o"),  # Phase 12.2 promoted
+    # T-265/T-266/T-268: Ganon's Gauntlet (generated floors over Q1/Q2 rooms).
+    ("src/game/gauntlet/gauntlet_run.c", "gauntlet_run.o"),
+    ("src/game/gauntlet/gauntlet_layout.c", "gauntlet_layout.o"),
+    ("src/game/gauntlet/gauntlet_floor.c", "gauntlet_floor.o"),
+    ("src/game/gauntlet/gauntlet_runtime.c", "gauntlet_runtime.o"),
+    ("src/game/gauntlet/gauntlet_save.c", "gauntlet_save.o"),
+    ("src/game/gauntlet/gauntlet_clear_drop.c", "gauntlet_clear_drop.o"),
+    ("src/game/gauntlet/generated/gauntlet_catalog.c", "gauntlet_catalog.o"),
     # Task 5.8.1: candle fire projectile (slot 8)
     # Phase 12.2 family 3: items promoted to src/game/items/.
     ("src/game/items/candle_fire.c", "items_candle_fire.o"),
@@ -347,6 +375,7 @@ ROOMROM_C_SOURCES = [
     ("src/state/input_state.c", "input_state.o"),
     # T-367: native position/q-speed/grid integration for player movement.
     ("src/game/player/player_runtime.c", "game_player_runtime.o"),
+    ("src/game/player/fairy_abilities.c", "fairy_abilities.o"),
     ("src/game/player/player_runtime_bridge.c", "game_player_runtime_bridge.o"),
     # T-367: per-player sword lifecycle/pose owner.
     ("src/state/weapon_state.c", "weapon_state.o"),

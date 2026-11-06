@@ -12,6 +12,7 @@ extern void fs_to_transpiled_trampoline(void);
 unsigned char g_fs_handoff_requested = 0u;
 unsigned char g_fs_handoff_slot      = 0u;
 
+
 #ifdef OW_DEBUG_ENTRY
 extern void ow_debug_entry(unsigned char room_id);
 #endif

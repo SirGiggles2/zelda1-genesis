@@ -4,6 +4,7 @@
  * Stance: EXTEND using the existing ROM record owner, for both quests. */
 #include "cellar_meta.h"
 #include "../world/level_info_install.h"
+#include "../gauntlet/gauntlet_runtime.h"
 
 unsigned char roomrom_uw_cellar_for_source(unsigned char level,
                                            unsigned char quest,
@@ -42,6 +43,8 @@ unsigned char roomrom_uw_cellar_source_for_cellar(unsigned char level,
  * level/quest/room actually changes. 3 bytes of state. */
 static unsigned short s_cellar_key = 0xFFFFu;
 static unsigned char  s_cellar_result;
+/* T-265: a new Gauntlet floor replaces the installed cellar array. */
+void roomrom_uw_cellar_cache_drop(void) { s_cellar_key = 0xFFFFu; }
 
 unsigned char roomrom_uw_room_is_cellar(unsigned char level,
                                         unsigned char quest,

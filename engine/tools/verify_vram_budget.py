@@ -120,7 +120,9 @@ def parse_constants():
                  "ROOMROM_LINK_ATTACK_FLASH3_TILE_BASE",
                  "ROOMROM_LINK_ATTACK_FLASH3_TILE_COUNT",
                  "ROOMROM_PT1_PAIR_TILE_BASE", "ROOMROM_PT1_PAIR_TILE_COUNT",
-                 "ROOMROM_SUBPAL3_PAIR_TILE_COUNT"):
+                 "ROOMROM_SUBPAL3_PAIR_TILE_COUNT",
+                 "ROOMROM_COMBO_SCALED_TILE_BASE", "ROOMROM_COMBO_SCALED_TILE_COUNT",
+                 "ROOMROM_COMBO_DIAGONAL_TILE_BASE", "ROOMROM_COMBO_DIAGONAL_TILE_COUNT"):
         m = re.search(rf"#define\s+{name}\s+(\d+)u?", text_map)
         if not m:
             fail(f"missing {name} in {VRAM_MAP_H}")
@@ -264,7 +266,7 @@ def main():
              "BOSS_PAL3": tile_range_bytes(item_end_tile, c["ROOMROM_BOSS_SUBPAL3_TILE_COUNT"])}
     for name in ("CORE_BG_EXTRA", "SUBSCREEN_SPRITE", "CLOUD", "FIREBALL", "FIREBALL_SUBPAL3", "SPARK", "SPARK_SUBPAL3",
                  "HUD_MARKER", "SHIELD", "CELLAR_BG", "LINK_LIFT", "LINK_FLASH3", "LINK_ATTACK_FLASH3",
-                 "PT1_PAIR", "SUBPAL3_PAIR"):
+                 "PT1_PAIR", "SUBPAL3_PAIR", "COMBO_SCALED", "COMBO_DIAGONAL"):
         region = tile_range_bytes(c[f"ROOMROM_{name}_TILE_BASE"], c[f"ROOMROM_{name}_TILE_COUNT"])
         if region[1] > TILE_DATA_LIMIT_BYTES:
             fail(f"{name} extends into VDP tables: {region}")
@@ -301,6 +303,8 @@ def main():
             fail(f"UW_DITHER overlaps {other}")
     banks["UW_DITHER"] = region
     headroom_tiles = TILE_DATA_LIMIT_TILES - max(end for _, end in banks.values()) // 32
+    if c["ROOMROM_COMBO_SCALED_TILE_BASE"] < 1472:
+        fail("combo graphics overlap the four-player Link pose bank ending at1472")
     # Phase J.2 (2026-05-18 doc-only): BG bank reserves 1024 tiles for
     # legacy 4x layout (still used by redux UW per uw_render.c branch)
     # but Phase J sparse atlas only fills ~532 tiles. Slots

@@ -55,6 +55,7 @@
 #include "render/redux_chr.h"
 #include "../../../data/rooms/dungeons_offsets.h"
 #include "../../../engine/src/engine_state.h"  /* roomrom_main_current_quest */
+#include "../gauntlet/gauntlet_runtime.h"
 
 extern const unsigned char rooms_overworld[];
 extern const unsigned char rooms_dungeons[];
@@ -183,6 +184,12 @@ void level_info_apply_q2_ow_patch(void)
     if (changed) lba_changed();
 }
 
+const unsigned char *level_info_ow_attributes(void)
+{
+    return game_profile_is_remix() ?
+        core_redux_ow_attributes : &rooms_overworld[BLOB_OW_LEVELBLOCK_OFF];
+}
+
 void level_info_install_ow(void)
 {
     /* NES source: Z_06:LevelBlockOW / UpdateMode2Load_Full.
@@ -190,8 +197,7 @@ void level_info_install_ow(void)
      * Coverage: PARTIAL (profile-specific OW attributes).
      * Stance: EXTEND the existing SRAM installer and cache owner. */
     const unsigned char q2 = (unsigned char)(roomrom_main_current_quest() == 2u);
-    const unsigned char *attrs = game_profile_is_remix() ?
-        core_redux_ow_attributes : &rooms_overworld[BLOB_OW_LEVELBLOCK_OFF];
+    const unsigned char *attrs = level_info_ow_attributes();
     if (lba_differs(attrs, q2)) lba_changed();
     copy_to_nes_ram(NES_LBA_A_BASE,
                     attrs,
@@ -223,6 +229,8 @@ const unsigned char *level_info_uw_attributes(unsigned char level,
                                                unsigned char quest)
 {
     if (level == 0u || level > 9u || quest == 0u || quest > 2u) return 0;
+    /* T-265: a Gauntlet floor is one generated LevelBlock for its level. */
+    if (gg_active() && level == F_ram_0010 && gg_level_block()) return gg_level_block();
     return &rooms_dungeons[(quest == 2u ? 2u * BLOB_UW_BLOCK_BYTES : 0u) +
                            (level <= 6u ? 0u : BLOB_UW_BLOCK_BYTES)];
 }
@@ -232,6 +240,8 @@ const unsigned char *level_info_uw_cellars(unsigned char level,
 {
     unsigned int src, k;
     if (level_info_uw_attributes(level, quest) == 0) return 0;
+    if (gg_active() && level == F_ram_0010 && gg_level_info())
+        return gg_level_info() + 0x34u;   /* LevelInfo_CellarRoomIdArray */
     if (quest == 1u)
         return &rooms_dungeons[BLOB_UW_LEVELINFO_BASE +
                               (unsigned int)(level - 1u) * BLOB_UW_LEVELINFO_STRIDE +
@@ -268,6 +278,13 @@ void level_info_install_uw(unsigned char level, unsigned char quest)
      * level: 1..9, quest: 1 or 2. Clamp out-of-range to L1Q1. */
     if (level == 0u || level > 9u) level = 1u;
     if (quest == 0u || quest > 2u) quest = 1u;
+    /* T-265: the Gauntlet floor image replaces block + info as a unit. */
+    if (gg_active() && gg_level_block()) {
+        copy_to_nes_ram(NES_LBA_A_BASE, gg_level_block(), NES_LBA_BLOCK_BYTES);
+        copy_to_nes_ram(NES_LEVEL_INFO_BASE, gg_level_info(), NES_LEVEL_INFO_BYTES);
+        room_patch_level_palette_link_color();
+        return;
+    }
     copy_to_nes_ram(NES_LBA_A_BASE, level_info_uw_attributes(level, quest),
                     NES_LBA_BLOCK_BYTES);
 
@@ -304,6 +321,16 @@ void level_info_mode2_step(unsigned char step, unsigned char level,
                            unsigned char quest)
 {
     const unsigned char q2 = (unsigned char)(quest == 2u);
+    if (gg_active() && level != 0u && gg_level_block()) {
+        /* T-265: same three NES ticks, generated floor image. */
+        if (step == 0u) {
+            copy_to_nes_ram(NES_LBA_A_BASE, gg_level_block(), NES_LBA_BLOCK_BYTES);
+        } else if (step == 1u) {
+            copy_to_nes_ram(NES_LEVEL_INFO_BASE, gg_level_info(), NES_LEVEL_INFO_BYTES);
+            room_patch_level_palette_link_color();
+        }
+        return;
+    }
     if (step == 0u) {
         const unsigned char *src = &rooms_overworld[BLOB_OW_LEVELBLOCK_OFF];
         if (level != 0u && level <= 9u)

@@ -38,7 +38,11 @@
 #include "../../state/input_state.h"
 #include "../../state/loadout.h"
 #include "../../state/weapon_state.h"
+#include "../../state/inventory.h"
 #include "../items/item_upgrades.h"
+#include "cave_remix_shop.h"
+#include "../world/level_info_install.h"   /* level_info_ow_attributes (T-436) */
+#include "../gauntlet/gauntlet_runtime.h"     /* Gauntlet shop / gambling rooms */
 
 /* Phase D3 (2026-05-24): correct PersonTextAddrs to its Genesis layout.
  * The data file (src/data/person_text_data.c) emits a 38-pointer array
@@ -119,6 +123,29 @@ static const unsigned char k_money_game_perm_ends[6] = {
     2u, 5u, 8u, 11u, 14u, 17u
 };
 
+/* NES InitCaveContinue @ChoosePermutation uses unsigned 6502 subtraction
+ * and the current Random+1/Random+2 bytes. Factored out unchanged so the
+ * Remix money game (T-326/T-327) can reshuffle each round. */
+void cave_money_game_shuffle(void)
+{
+    unsigned char threshold = 0xFFu;
+    unsigned char perm_idx = 6u;
+    while (threshold >= CAVE_RANDOM_A) {
+        threshold = (unsigned char)(threshold - 0x2Bu);
+        if (--perm_idx == 0u) break;
+    }
+    unsigned char end = k_money_game_perm_ends[perm_idx];
+    for (unsigned char j = 0u; j < 3u; ++j) {
+        CAVE_MONEY_GAME_PERM(j) = k_money_game_permutations[end - 2u + j];
+    }
+    CAVE_MONEY_GAME_AMOUNT(0) = k_money_game_loss_amounts[CAVE_RANDOM_B & 1u];
+    CAVE_MONEY_GAME_AMOUNT(1) = 0x0Au;
+    CAVE_MONEY_GAME_AMOUNT(2) = (CAVE_RANDOM_B & 2u) ? 0x32u : 0x14u;
+    for (unsigned char j = 0u; j < 3u; ++j) {
+        CAVE_PRIZE_ORDER(j) = CAVE_MONEY_GAME_AMOUNT(CAVE_MONEY_GAME_PERM(j));
+    }
+}
+
 /* NES Z_01.asm TextboxLineAddrsLo (line 562: $C4 $E4 $A4). */
 static const unsigned char k_textbox_line_addrs_lo[3] = {
     0xC4u, 0xE4u, 0xA4u,
@@ -127,9 +154,32 @@ static const unsigned char k_textbox_line_addrs_lo[3] = {
 #define NES_SRAM_LBA_E_BASE  0x6A7Eu     /* LevelBlockAttrsE (Variables.inc:331) */
 #define NES_SRAM_LBA_E_PRICE 0x6ABAu     /* LBA_E + 60 (prices region) */
 
+/* T-315: native cave text selectors reserve these transient page states.
+ * Reuse the existing text cursor/timer; no new save or RAM allocation.
+ * NES source: Z_01 InitCave/UpdatePersonState_Textbox/TakeItem.
+ * Drained C: src/oracle/cave/cave_runtime.c. Coverage: FULL cave lifecycle.
+ * Stance: EXTEND Redux's unclaimed Magical Sword reward only. */
+#define MASTER_TEXT_FIRST 0xFEu
+#define MASTER_TEXT_CLEAR 0xFDu
+#define MASTER_TEXT_LAST  0xFCu
+static const char k_master_text_first[] =
+    "YOU HAVE ALREADY FOUND"
+    "THE SWORD THAT SEALS  "
+    "THE DARKNESS.         ";
+static const char k_master_text_last[] = "TAKE THIS INSTEAD";
+_Static_assert(sizeof(k_master_text_first) == 67u, "three 22-column text lines");
+
+static unsigned char cave_master_reward(void)
+{
+    return (unsigned char)(game_profile_is_remix() &&
+        cave_room_type_get() == 0x6Du && F_ram_0657_R == 4u &&
+        CAVE_TEXT_SELECTOR >= MASTER_TEXT_LAST);
+}
+
 int cave_init(cave_id_t cave_id)
 {
-    if (cave_id < CAVE_ID_MIN || cave_id > CAVE_ID_MAX) {
+    if (cave_id != CAVE_ID_MAUSOLEUM &&
+        (cave_id < CAVE_ID_MIN || cave_id > CAVE_ID_MAX)) {
         return -1;
     }
 
@@ -152,7 +202,8 @@ int cave_init(cave_id_t cave_id)
      * metastate 1 (spawn cloud). The person and the bonfires are set up
      * later, by InitCave, when the object loop initializes slot 1. */
     enemy_loop_enter_cave_slots();
-    cave_room_type_set(cave_id);          /* RAM($0350) */
+    /* The cave type aliases enemy slot 1. The mausoleum has no dweller. */
+    cave_room_type_set(cave_id == CAVE_ID_MAUSOLEUM ? 0u : cave_id);
     CAVE_PERSON_STATE      = 0u;          /* RAM($00AD) */
     CAVE_TEXT_CHAR_INDEX   = 0u;          /* RAM($0416) */
     /* PersonTextPtr ($045F) and PersonTextIndex are set by InitCave's
@@ -225,7 +276,17 @@ void cave_init_person(unsigned int slot)
      *      CavePrices[i]  = LBA_E[cave_idx*3 + i + 60];  (RAM $0430+i)
      * 4) CAVE_FLAGS = (tmp_flags>>6) | ware_flags[0] | (ware_flags[2]>>4) | (ware_flags[1]>>2). */
     {
-        unsigned char cave_idx = (unsigned char)(cave_id - 0x6Au);
+        /* T-436: a Gauntlet shop/gambling old man runs in a dungeon room,
+         * where $6A7E holds the floor's level block. He reads the NES cave
+         * record from the profile's OW attributes instead: the money game
+         * ($70) as is, the shop as the NES shop $77 (text, ware flags) with
+         * the floor's wares and prices. */
+        const unsigned char gg_cave = gg_active() &&
+            gg_room_cave_person((unsigned char)F_ram_00EB_R) == cave_id;
+        const unsigned char src_id = (gg_cave && cave_id == GG_CAVE_SHOP) ? GG_CAVE_SHOP_AS : cave_id;
+        const unsigned char *gg_e = gg_cave ? level_info_ow_attributes() + ROOMROM_OW_LEVELBLOCK_ATTRS_E_OFFSET : 0;
+        unsigned char gg_ware[3] = { 0u, 0u, 0u }, gg_price[3] = { 0u, 0u, 0u };
+        unsigned char cave_idx = (unsigned char)(src_id - 0x6Au);
         unsigned char sel = game_profile_is_remix() ? core_redux_text_selectors[cave_idx] :
                             k_overworld_person_text_selectors[cave_idx];
         CAVE_TEXT_SELECTOR = (unsigned char)(sel & 0x3Fu);
@@ -235,9 +296,15 @@ void cave_init_person(unsigned int slot)
         unsigned char ware_flag_0 = 0u, ware_flag_1 = 0u, ware_flag_2 = 0u;
         /* LevelBlockAttrsE / +60 in WRAM: the installed OW level block
          * (level_info_install_ow), read as the NES reads it. */
+        if (gg_cave && cave_id == GG_CAVE_SHOP) gg_shop_stock(gg_ware, gg_price);
         for (unsigned char i = 0u; i < 3u; ++i) {
-            unsigned char ware  = (unsigned char)F_ram_6A7E_R(ware_off, i);
-            unsigned char price = (unsigned char)F_NES_SRAM_LBA_E_PRICE_R(ware_off, i);
+            unsigned char ware  = gg_e ? gg_e[ware_off + i] : (unsigned char)F_ram_6A7E_R(ware_off, i);
+            unsigned char price = gg_e ? gg_e[ware_off + i + 60u] : (unsigned char)F_NES_SRAM_LBA_E_PRICE_R(ware_off, i);
+            if (gg_cave && cave_id == GG_CAVE_SHOP) {
+                /* Keep the NES record's flag bits, swap in the floor's ware. */
+                ware = (unsigned char)((ware & 0xC0u) | (gg_ware[i] & 0x3Fu));
+                price = gg_price[i];
+            }
             F_ram_0422_R(i) = ware;                   /* CaveItemIds */
             F_ram_0430_R2(i) = price;                  /* CavePrices */
             if (i == 0u) ware_flag_0 = (unsigned char)(ware & 0xC0u);
@@ -256,26 +323,23 @@ void cave_init_person(unsigned int slot)
         F_ram_0003_R = tmp_flags_top;
         cave_flags_set(cave_flags);
 
-        if (cave_flags & 0x20u) {
-            /* NES InitCaveContinue @ChoosePermutation uses unsigned 6502
-             * subtraction and the current Random+1/Random+2 bytes. */
-            unsigned char threshold = 0xFFu;
-            unsigned char perm_idx = 6u;
-            while (threshold >= CAVE_RANDOM_A) {
-                threshold = (unsigned char)(threshold - 0x2Bu);
-                if (--perm_idx == 0u) break;
-            }
-            unsigned char end = k_money_game_perm_ends[perm_idx];
-            for (unsigned char j = 0u; j < 3u; ++j) {
-                CAVE_MONEY_GAME_PERM(j) = k_money_game_permutations[end - 2u + j];
-            }
-            CAVE_MONEY_GAME_AMOUNT(0) = k_money_game_loss_amounts[CAVE_RANDOM_B & 1u];
-            CAVE_MONEY_GAME_AMOUNT(1) = 0x0Au;
-            CAVE_MONEY_GAME_AMOUNT(2) = (CAVE_RANDOM_B & 2u) ? 0x32u : 0x14u;
-            for (unsigned char j = 0u; j < 3u; ++j) {
-                CAVE_PRIZE_ORDER(j) = CAVE_MONEY_GAME_AMOUNT(CAVE_MONEY_GAME_PERM(j));
-            }
+        /* The extracted OW blob has cave6D wares 7F/03/7F: item03 is
+         * Magical Sword (ItemIdToDescriptor[3]=tier3). The taken-room
+         * early return above deliberately wins for old saves too. */
+        if (game_profile_is_remix() && cave_id == 0x6Du &&
+            F_ram_0657_R == 4u && (CAVE_WARE_ITEM(1) & 0x3Fu) == 3u) {
+            CAVE_WARE_ITEM(0) = 0x3Fu;
+            CAVE_WARE_ITEM(1) = 0x18u; /* green rupee, normal native item art */
+            CAVE_WARE_ITEM(2) = 0x3Fu;
+            cave_flags_set(0x01u); /* free, no heart gate; show after text */
+            CAVE_TEXT_SELECTOR = MASTER_TEXT_FIRST;
         }
+
+        if (cave_flags & 0x20u) {
+            cave_money_game_shuffle();
+        }
+        /* T-325/T-327 Remix shop + money-game state (no-op in Original). */
+        cave_remix_shop_init();
         /* @ResetTextbox. */
         CAVE_TEXT_CHAR_INDEX = 0u;
         CAVE_TEXT_LINE_ADDR_LO = k_textbox_line_addrs_lo[2];
@@ -376,6 +440,8 @@ void cave_update_transfer_prices(void)
         CAVE_PERSON_STATE = (uint8_t)(CAVE_PERSON_STATE + 1u);
         return;
     }
+    /* T-327: Remix money game writes its stake shelf row. */
+    if (cave_remix_shop_transfer_prices()) return;
     /* Phase D4 (2026-05-24): wire the already-implemented BCD price
      * formatter + transfer-buf writer that lives later in this TU
      * (cave_write_prices_transfer_buf at line 514). Was a TODO Phase 4
@@ -415,12 +481,19 @@ void cave_draw_items(void)
         F_ram_0097_R2 = 0xABu;
         draw_animate_item_object(0x18u, 19u);
     }
+    /* T-326: Remix reset rupee near the door after a money-game round. */
+    cave_remix_shop_draw();
 }
 
 /* NES source: Z_01.asm:UpdateCavePersonState_TalkOrShopOrDoorCharge.
  * Drained C: the ware scan below; Coverage: PARTIAL party toucher only.
  * Stance: EXTEND exact NES X/Y contact, shared prices and award owner. */
-static unsigned char cave_ware_toucher(unsigned char x)
+unsigned char cave_ware_x(unsigned char i)
+{
+    return k_cave_ware_xs[i];
+}
+
+unsigned char cave_ware_toucher_at(unsigned char x)
 {
     unsigned char player;
     if (F_ram_0070_R2 == x &&
@@ -458,13 +531,16 @@ void cave_update_talk_shop_or_door_charge(void)
         return;
     }
 
+    /* T-325/T-327: Remix priced shops and money game own the scan. */
+    if (cave_remix_shop_talk()) return;
+
     /* Branch 3: ware-purchase loop. Scan slots 2,1,0. NES: LDX #$02 / DEX / BPL. */
     for (signed int i = 2; i >= 0; --i) {
         const unsigned char item = (unsigned char)(F_ram_0422_R2(i) & 0x3Fu);
         if (item == 0x3Fu) {
             continue;
         }
-        const unsigned char taker = cave_ware_toucher(k_cave_ware_xs[i]);
+        const unsigned char taker = cave_ware_toucher_at(k_cave_ware_xs[i]);
         if (taker == PLAYER_REF_NONE) continue;
 
         /* Selected ware index latches. */
@@ -503,12 +579,18 @@ void cave_update_talk_shop_or_door_charge(void)
         /* Take the ware. */
         progress_set_room_flag_uw_item_state();
         F_ram_0422_R2(i) = 0xFFu;  /* CAVE_WARE_ITEM(i) = 0xFF */
+        (void)gg_shop_ware_taken((unsigned char)i);   /* T-436 sold for the floor */
         /* Phase D4 (2026-05-24): wire item_take_item. Sets
          * ITEM_FREEZE_FLAG=$80 + ITEM_PICKUP_ID=item (cave is not
          * GAME_MODE 5) so existing held-item overlay drives the
          * cave-shop ware acquisition flash. NES TakeItem at
          * Z_05.asm:5040. */
-        item_take_item_for_player(item, taker);
+        if (cave_master_reward()) {
+            inventory_rupee_credit_immediate(999u);
+            CAVE_TEXT_TICK_SFX = 16u;
+        } else {
+            item_take_item_for_player(item, taker);
+        }
         /* NES source: Redux arrows.asm:ShopArrow, Y=arrow inventory slot2.
          * Drained C: cave_update_talk_shop_or_door_charge purchase path.
          * Coverage: FULL(wood/silver grants capped30/60 after acquisition).
@@ -745,7 +827,8 @@ void cave_update_cave_person(unsigned int slot)
         case 5u: cave_update_hint_or_money_game(); break;
         case 6u: core_cue_transfer_blank_person_wares(); break;  /* same as state 3 */
         case 7u: cave_update_person_state_textbox(); break;
-        case 8u: /* DoNothing */
+        case 8u: /* DoNothing; Remix money game: T-326 reset rupee */
+                 cave_remix_shop_idle();
                  break;
         default: break;
     }
@@ -957,6 +1040,24 @@ void cave_update_person_state_textbox(void)
     if ((unsigned char)CAVE_DELAY_TIMER != 0u) {
         return;
     }
+    if (cave_master_reward() && CAVE_TEXT_SELECTOR == MASTER_TEXT_CLEAR) {
+        /* Clear all three 22-column lines after the first page's pause.
+         * Publish one dynamic transfer; the next tick starts page two. */
+        unsigned char pos = 0u;
+        for (unsigned char line = 0u; line < 3u; ++line) {
+            F_ram_0302_R(pos++) = 0x21u;
+            F_ram_0302_R(pos++) = (unsigned char)(0xA4u + line * 0x20u);
+            F_ram_0302_R(pos++) = 0x56u; /* repeat22 blanks; whole packet13B */
+            F_ram_0302_R(pos++) = 0x24u;
+        }
+        F_ram_0302_R(pos++) = 0xFFu;
+        F_ram_0301_R3 = pos;
+        CAVE_TEXT_SELECTOR = MASTER_TEXT_LAST;
+        CAVE_TEXT_CHAR_INDEX = 0u;
+        CAVE_TEXT_LINE_ADDR_LO = 0xA4u;
+        CAVE_DELAY_TIMER = 4u;
+        return;
+    }
     /* Redux text/text_speed.asm:$881C sets four ticks per character. */
     CAVE_DELAY_TIMER = game_profile_is_remix() ? 4u : 6u;
 
@@ -1006,7 +1107,17 @@ void cave_update_person_state_textbox(void)
         char_idx = (unsigned char)CAVE_TEXT_CHAR_INDEX;
         CAVE_TEXT_CHAR_INDEX =
             (uint8_t)((unsigned char)CAVE_TEXT_CHAR_INDEX + 1u);
-        raw = text[char_idx];
+        if (cave_master_reward()) {
+            const unsigned char first = CAVE_TEXT_SELECTOR == MASTER_TEXT_FIRST;
+            const char glyph = first ? k_master_text_first[char_idx] : k_master_text_last[char_idx];
+            raw = glyph == ' ' ? 0x24u : glyph == '.' ? 0x2Cu :
+                (unsigned char)(glyph - 'A' + 10u);
+            if (first) {
+                if (char_idx == 21u) raw |= 0x80u;
+                if (char_idx == 43u) raw |= 0x40u;
+                if (char_idx == 65u) raw |= 0xC0u;
+            } else if (char_idx == sizeof(k_master_text_last) - 2u) raw |= 0xC0u;
+        } else raw = text[char_idx];
         ch = (unsigned char)(raw & 0x3Fu);
     } while (ch == 0x25u);
 
@@ -1037,6 +1148,12 @@ void cave_update_person_state_textbox(void)
     }
     CAVE_TEXT_LINE_ADDR_LO = k_textbox_line_addrs_lo[line_index];
     if (line_index == 2u) {
+        if (cave_master_reward() && CAVE_TEXT_SELECTOR == MASTER_TEXT_FIRST) {
+            CAVE_TEXT_SELECTOR = MASTER_TEXT_CLEAR;
+            CAVE_DELAY_TIMER = 180u;
+            return;
+        }
+        if (cave_master_reward()) cave_flags_set(0x05u);
         CAVE_PERSON_STATE =
             (uint8_t)((unsigned char)CAVE_PERSON_STATE + 1u);
         core_unhalt_link();

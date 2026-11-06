@@ -13,6 +13,17 @@
 #ifndef RENDER_ABI_H
 #define RENDER_ABI_H
 
+/* Scene-only main-thread handover. Safety scans full RAM source spans; successful
+ * exit also requires required publications, not merely discarded queue entries. */
+typedef enum { RENDER_HANDOFF_BUSY=0, RENDER_HANDOFF_READY=1,
+               RENDER_HANDOFF_FAILED=2 } RenderHandoffResult;
+unsigned char render_scene_handoff_begin(const void *base,unsigned short bytes);
+RenderHandoffResult render_scene_handoff_poll(const void *base,unsigned short bytes);
+unsigned short render_scene_source_overlaps(const void *base,unsigned short bytes);
+void render_scene_handoff_boot_init(void);
+/* Called by the existing adapter flush after normal VBlank/deferred work. */
+void render_scene_handoff_vblank(void);
+
 /* ---- Plane A tilemap write ----
  * (col, row) in tile units. Plane A is 64x32 in current H32 mode;
  *   col in [0, 63], row in [0, 31].

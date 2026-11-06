@@ -8,6 +8,8 @@
 #include "cave_fade.h"
 #include "cave_palette.h"
 #include "ow_render.h"
+#include "../../room/mausoleum.h"
+#include "../../room/mausoleum_boss.h"
 #include "render_abi.h"  /* render_vram_read_word, render_set_plane_a_word */
 #include "platform_abi.h"  /* RAM(): FrameCounter $15 */
 #include "../../enemies/enemy_loop.h"  /* enemy_loop_enter_cave_objects (T-171) */
@@ -323,8 +325,11 @@ void cave_fade_tick(void)
         /* InitMode_EnterRoom's object setup sees the cave layout in
          * PlayAreaTiles and Link still at the descent end; on_swap_entry
          * then puts Link at ($70, $DD) (InitModeB_EnterCave_Bank5 order). */
-        enemy_loop_enter_cave_objects((unsigned char)F_ram_00EB_R);  /* RoomId: the OW room */
+        if (s_pending_cid != CAVE_ID_MAUSOLEUM)
+            enemy_loop_enter_cave_objects((unsigned char)F_ram_00EB_R);
+        mausoleum_boss_enter((unsigned char)(s_pending_cid == CAVE_ID_MAUSOLEUM));
         cave_palette_apply();
+        if (s_pending_cid == CAVE_ID_MAUSOLEUM) mausoleum_load_emblem();
         if (s_cb.on_swap_entry != 0) {
             s_cb.on_swap_entry(s_pending_cid);
         }
@@ -433,6 +438,7 @@ void cave_fade_tick(void)
         /* Instant: cave teardown + OW plane refill + OW palette
          * restore. Owner callback handles Link reposition + HUD reset
          * + scene flip. */
+        mausoleum_boss_reset();
         cave_exit();
         roomrom_ow_room_render_fill_plane_a(s_return_room_id);
         roomrom_ow_room_render_publish_play_area_tiles();

@@ -26,6 +26,7 @@
 
 #include "platform_abi.h"
 #include "mode_endlevel.h"
+#include "../gauntlet/gauntlet_runtime.h"
 #include "progress_dispatch.h"   /* progress_update_world_curtain_effect */
 #include "world_dispatch.h"      /* world_fill_tile_map */
 #include "hud/hud_dispatch.h"    /* hud_world_fill_hearts, hud_tick_native_rupees */
@@ -137,6 +138,7 @@ static void sub4(void)
     F_ram_0012_R = 0x02u;
     M12_TUNE0_REQUEST = 0x80u;
     M12_CUR_PPU_MASK_2001 = (unsigned char)(M12_CUR_PPU_MASK_2001 & 0xFEu);
+    if (gg_on_floor_cleared()) return;   /* T-265: reward, then next floor */
     roomrom_mode12_exit();
 }
 

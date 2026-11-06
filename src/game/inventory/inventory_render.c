@@ -42,7 +42,18 @@
 #include "pause_map.h"
 #include "../options/options_consumer.h"
 #include "inventory_pause_internal.h"
-static unsigned char s_dungeon_map[8][16];
+#include "../gauntlet/gauntlet_runtime.h"   /* T-435 seed on the pause sheet */
+#include "gauntlet_sheet.h"                  /* T-438 Gauntlet pause sheet */
+#define INV_SEED_COL 16u
+/* UW dungeon-map glyphs and the OW triforce cells are never live in the
+ * same pause (s_subscreen_uw is latched on enter): share one store.
+ * T-438: .bss is at its limit (Build.bat link check). */
+static union {
+    unsigned char map[8][16];
+    unsigned short tri[4][10];
+} s_sheet_art;
+#define s_dungeon_map    s_sheet_art.map
+#define s_triforce_cells s_sheet_art.tri
 
 /* Scene captured on subscreen enter: 0 = OW (triforce), 1 = UW (dungeon
  * map). Selects the tilemap/sub-pal source in write_inventory_row. */
@@ -244,7 +255,8 @@ typedef enum {
     SCROLL_ACTIVE = 2,   /* subscreen fully visible */
     SCROLL_OUT    = 3    /* clearing inventory rows N..0 */
 } scroll_state_t;
-static scroll_state_t s_scroll_state = SCROLL_IDLE;
+/* T-438: one byte (an enum is an int here); .bss is at its limit. */
+static unsigned char s_scroll_state = SCROLL_IDLE;
 static unsigned char  s_scroll_row   = 0u;
 #define SCROLL_TOTAL_ROWS 28u
 
@@ -283,7 +295,7 @@ static unsigned char s_exit_phase;     /* marker frames left after the slide-out
 /* Plane rows on screen at the slide's start (VSRAM 174): 174/8 .. +28. */
 #define MENU_ROWS_FIRST_VISIBLE (SCROLL_VSCROLL_TOP / 8)
 #define MENU_ROWS_SCREEN_END    ((SCROLL_VSCROLL_TOP + 224) / 8 + 1)
-static unsigned short s_menu_rows_pending;   /* rows 0..n-1 not yet written */
+static unsigned char s_menu_rows_pending;    /* rows 0..n-1 not yet written */
 
 static void write_inventory_row(unsigned short row);   /* forward decl */
 
@@ -313,6 +325,7 @@ static void menu_icons_upload(void)
             *((volatile unsigned short *)0xC00000) =
                 (unsigned short)(((unsigned short)chr[t*32u+k] << 8) |
                                  chr[t*32u+k+1u]);
+    if (gg_active()) gauntlet_sheet_upload_tints(chr);
 }
 
 static void draw_cursor(void);   /* forward decl */
@@ -348,7 +361,10 @@ static unsigned char inv_slot_pal(unsigned char slot)
         item_slot = g_inventory.boomerang_magic ? 0x1Eu : 0x1Du;
     else if (slot != 0x02u && slot != 0x04u && slot != 0x07u && slot != 0x0Bu)
         return k_inv_slot_to_pal[slot];
-    (void)draw_item_icon(item_slot, F_ram_0657_X(item_slot), &nes_attr);
+    /* T-265 purple tunic is InvRing 3; its pause icon keeps the red-ring
+     * sub-palette (the attribute table grades 0..2 only). */
+    (void)draw_item_icon(item_slot,
+        (slot == 0x0Bu && F_ram_0657_X(item_slot) > 2u) ? 2u : F_ram_0657_X(item_slot), &nes_attr);
     return roomrom_spr_subpal_to_pal(nes_attr);
 }
 
@@ -407,10 +423,45 @@ static void ring_entry(render_sprite_entry_t *e,short x,short y,
     e->size=(unsigned char)size; e->attribut=attr; e->link=0u;
 }
 
+/* T-431: user-approved Remix contrast divergence.
+ * NES source: Z_07.asm:DrawItemInInventory (colored pixels retained).
+ * Drained C: this renderer. Coverage: PARTIAL custom UI. Stance: EXTEND.
+ * Black index4 in PAL2/PAL3; resident pairs replace the former annulus arc bank1250..1273.
+ * This avoids startup triangle scratch1440..1514.
+ * Prepared with persistent scene art, never during menu drawing. */
+#define RING_OPAQUE_TILE_BASE 1250u
+_Static_assert(RING_OPAQUE_TILE_BASE+18u<=1280u,"ring art below subscreen bank");
+static unsigned short ring_opaque_tile(unsigned char slot)
+{
+    unsigned char cell=slot==15u?8u:(slot>=4u?(unsigned char)(slot-1u):slot);
+    return (unsigned short)(RING_OPAQUE_TILE_BASE+cell*2u);
+}
+void inventory_ring_upload_chr(void)
+{
+    static const unsigned char slots[9]={0u,1u,2u,4u,5u,6u,7u,8u,15u};
+    unsigned char i,j,pixels[64];
+    unsigned char variant=roomrom_sprites_item_chr_variant();
+    for(i=0u;i<9u;i++) {
+        unsigned char slot=slots[i];
+        const unsigned char *source;
+        if(slot==4u || slot==5u)
+            source=(variant?core_redux_inventory_chr:&k_inventory_sprite_chr[0][0])+
+                (slot==4u?64u:0u);
+        else
+            source=(variant?core_redux_items_chr:roomrom_atlas_items_x4[0])+
+                (inventory_get_vram_tile_for_slot(slot)-ROOMROM_ITEM_TILE_BASE)*32u;
+        for(j=0u;j<64u;j++) {
+            unsigned char b=source[j];
+            pixels[j]=(unsigned char)((b&0xF0u?b&0xF0u:0x40u)|
+                                      (b&0x0Fu?b&0x0Fu:0x04u));
+        }
+        render_chr_upload((unsigned short)(ring_opaque_tile(slot)*32u),pixels,64u);
+    }
+}
+
 void inventory_ring_draw(void)
 {
-    /* At most8 usable equipment cells plus two highlight halves and two
-     *assignment glyphs per actor:48 candidates, admitted by H32 policy. */
+    /* Existing icons, highlight halves and assignment badges only. */
     render_sprite_entry_t entries[48];
     unsigned char p,n=0u;
     static const signed char dx[8]={0,28,40,28,0,-28,-40,-28};
@@ -439,7 +490,7 @@ void inventory_ring_draw(void)
             short x=(short)(cx-4+dx[a]*progress/(short)LOADOUT_RING_ANIM_TICKS);
             short y=(short)(cy-8+dy[a]*progress/(short)LOADOUT_RING_ANIM_TICKS);
             ring_entry(&entries[n++],x,y,RENDER_SPRITE_SIZE(1,2),
-                RENDER_TILE_ATTR_FULL(inv_slot_pal(s),1,0,0,inventory_get_vram_tile_for_slot(s)));
+                RENDER_TILE_ATTR_FULL(inv_slot_pal(s),1,0,0,ring_opaque_tile(s)));
             if(loadout_same_cell(s,v->highlight)) {
                 unsigned char side;
                 for(side=0u;side<2u;++side)
@@ -603,7 +654,6 @@ static unsigned char tile_subpal(unsigned short nes_row, unsigned char tid)
 #define INV_CACHE_ROWS (30u - NES_VSCROLL_NES_ROW_OFFSET)
 static unsigned short s_menu_cells[2][INV_CACHE_ROWS][32];   /* [0] OW, [1] UW */
 static unsigned char s_menu_cells_built;
-static unsigned short s_triforce_cells[4][10];
 extern const unsigned char misc_ui_layout[];
 
 /* Both variants, once (gameplay entry calls it during the load). */
@@ -681,6 +731,13 @@ static void write_inventory_row(unsigned short gen_row)
         render_plane_fill_row(0u, s_col_base, gen_row, 32u, blank_attr);
         return;
     }
+    /* T-438: a Gauntlet run has its own sheet (gauntlet_sheet.c). */
+    if (gg_active()) {
+        unsigned short gs[32];
+        gauntlet_sheet_row((unsigned char)gen_row, gs);
+        inventory_pause_write_row((unsigned char)gen_row, gs);
+        return;
+    }
     inventory_menu_cells_build();
     cells = s_menu_cells[s_subscreen_uw ? 1u : 0u][gen_row];
     render_vram_open_write(addr);
@@ -739,6 +796,26 @@ static void write_inventory_row(unsigned short gen_row)
             *((volatile unsigned short *)0xC00000) = word;
         }
         return;
+    }
+    /* T-435 (user 2026-11-05): Ganon's Gauntlet shows the run seed on the
+     * pause sheet any time, right of INVENTORY (NT row 12 cols 16..28 are
+     * blank in both OW and UW captures), in the INVENTORY red sub-palette. */
+    if (nes_row == 12u) {
+        char seed[9];
+        static const char k_label[5] = { 'S', 'E', 'E', 'D', ' ' };
+        if (gg_seed_text(seed)) {
+            for (i = 0; i < 32u; ++i) {
+                unsigned short word = cells[i];
+                if (i >= INV_SEED_COL && i < INV_SEED_COL + 13u) {
+                    const unsigned char k = (unsigned char)(i - INV_SEED_COL);
+                    const char c = k < 5u ? k_label[k] : seed[k - 5u];
+                    if (c != ' ')
+                        word = RENDER_TILE_ATTR_FULL(0u, 0, 0, 0, tile_for(ascii_to_tile(c), 1u));
+                }
+                *((volatile unsigned short *)0xC00000) = word;
+            }
+            return;
+        }
     }
     for (i = 0; i < 32u; ++i) *((volatile unsigned short *)0xC00000) = cells[i];
 }
@@ -912,6 +989,21 @@ static void draw_inv_slot(unsigned char slot, unsigned short nes_x, unsigned cha
     }
 }
 
+/* T-438 services for gauntlet_sheet.c (inventory_pause_internal.h). */
+void inventory_pause_emit(short x, short y, unsigned short size, unsigned short attr)
+{
+    sat_write(s_next_sat_slot, (unsigned short)(y + 0x80), size,
+              (unsigned char)(s_next_sat_slot + 1u), attr, (unsigned short)(x + 0x80));
+    ++s_next_sat_slot;
+}
+
+unsigned short inventory_pause_slot_attr(unsigned char slot, unsigned char *mode)
+{
+    const unsigned char t = k_inv_slot_to_nes_tile[slot];
+    *mode = (t == 0xF3u || t < 0x62u) ? 0u : (t >= 0x6Cu ? 1u : 2u);
+    return RENDER_TILE_ATTR_FULL(inv_slot_pal(slot), 0, 0, 0, k_inv_slot_to_vram_tile[slot]);
+}
+
 /* Draw all owned inventory item icons per NES subscreen layout. */
 /* UW position marker: $3E dot (8x16) at NES (nes_x, nes_y), tile = DSPR(8)
  * (sub-pal 0/1/2 via PAL1) or DSPR(14) (PAL0-biased for SPR sub-pal 3). */
@@ -967,7 +1059,7 @@ static void draw_map_marker(void)
 static void draw_scroll_markers(unsigned short disp, unsigned char map)
 {
     s_next_sat_slot = 0u;
-    if (map && s_subscreen_uw) draw_map_marker();
+    if (map && s_subscreen_uw && !gg_active()) draw_map_marker();
     draw_status_marker(F_ram_00EB, s_subscreen_uw, disp, DSPR(8));
     if (s_subscreen_uw && room_has_compass())
         draw_status_marker(uw_map_triforce_room(F_ram_0010), 1u, disp, DSPR(14));
@@ -1006,6 +1098,24 @@ static void draw_uw_item(unsigned short vram, unsigned short nes_x,
 static void draw_item_sprites(void)
 {
     s_next_sat_slot = 0u;
+
+    /* T-438: Gauntlet sheet - table-driven ITEMS/GEAR, no map sheet; the
+     * status-bar markers, B/C boxes and cursor stay as below. */
+    if (gg_active()) {
+        gauntlet_sheet_sprites();
+        draw_status_marker(F_ram_00EB, s_subscreen_uw, STATUS_MARKER_REST, DSPR(8));
+        if (s_subscreen_uw && room_has_compass())
+            draw_status_marker(uw_map_triforce_room(F_ram_0010), 1u, STATUS_MARKER_REST, DSPR(14));
+        if (game_profile_is_remix()) {
+            draw_assignment_box(F_ram_0656, RENDER_PAL2);
+            draw_assignment_box(loadout_c_slot(), RENDER_PAL3);
+        }
+        s_cursor_sat = s_next_sat_slot;
+        draw_cursor();
+        render_pause_frame_deferred(SAT_VRAM_BASE_GAMEPLAY,s_vscroll,
+                                    (unsigned short)(s_next_sat_slot+1u));
+        return;
+    }
 
     /* Slot 0 boomerang at fixed (X=$80, Y=$36) -- NES @FoundBoomerang path. */
     if (slot_owned(0u))
@@ -1194,6 +1304,13 @@ static const unsigned char k_submenu_cursor_xs[9] = {
     0x80u, 0x98u, 0xB0u, 0xC8u
 };
 
+/* T-438: the actions list exists on the Remix sheet and on every
+ * Gauntlet sheet (its MAP action replaces the in-sheet dungeon map). */
+static unsigned char sheet_actions(void)
+{
+    return (unsigned char)(game_profile_is_remix() || gg_active());
+}
+
 /* Genesis VRAM slot for NES sprite tile $1E (small white square).
  * NES SPR tile_id $1E lives in Common SPR pattern table; Genesis port
  * maps via ROOMROM_SPR_TILE_BASE (533) + nes_tile. */
@@ -1205,8 +1322,10 @@ static void draw_cursor(void)
 {
     /* Empty inventory has a native slot0 sentinel, not a selectable item.
      * T-256: no grid cursor while the actions list has focus. */
+    short gx = 0, gy = 0;
     if (!hud_inventory_item_selectable(s_cursor_slot) ||
-        (game_profile_is_remix() && pause_actions_list_focused())) {
+        (sheet_actions() && pause_actions_list_focused()) ||
+        (gg_active() && !gauntlet_sheet_cell(s_cursor_slot, &gx, &gy))) {
         sat_write(s_cursor_sat, 0u, 0u, 0u, 0u, 0u);
         return;
     }
@@ -1217,6 +1336,10 @@ static void draw_cursor(void)
     unsigned char  cursor_slot = (s_cursor_slot == 0x0Fu) ? 7u : s_cursor_slot;
     unsigned char  nes_x = k_submenu_cursor_xs[cursor_slot % 9u];
     unsigned short lx    = (unsigned short)(nes_x + 0x80u);
+    if (gg_active()) {
+        lx = (unsigned short)(gx + 0x80);
+        sat_y = (unsigned short)(gy + 0x80);
+    }
 
     /* Flash palette: NES alternates sprite palette rows 5/6 per FrameCounter
      * bit 3 (Z_05.asm:7990-7999) -> Genesis SPR PAL2/PAL3. */
@@ -1244,20 +1367,36 @@ static void draw_assignment_box(unsigned char slot, unsigned char pal)
 {
     unsigned char s;
     unsigned char nes_y, nes_x, s0, s1;
-    unsigned short lx;
+    unsigned short lx, sy;
+    /* NES source: Z_05.asm:UpdateSubmenuSelection (flashing selection).
+     * Drained C: inventory_render.c:draw_cursor.
+     * Coverage: PARTIAL (Remix B/C boxes are a custom extension).
+     * Stance: EXTEND. Earlier SAT entries win sprite overlap: an identical
+     * static assignment box masks the cursor even in its other palette.
+     * Let the cursor own its cell while the grid has focus. Keep both
+     * assignment markers when focus moves to the actions list. */
+    if (!pause_actions_list_focused() && loadout_same_cell(slot, s_cursor_slot))
+        return;
     if ((slot > 8u && slot != 0x0Fu) || !slot_owned(slot) || !hud_inventory_item_selectable(slot))
         return;
     s = (slot == 0x0Fu) ? 7u : slot;
     nes_y = (s < 5u) ? 0x36u : 0x46u;
     nes_x = k_submenu_cursor_xs[s];
     lx = (unsigned short)(nes_x + 0x80u);
+    sy = (unsigned short)(nes_y + SUBSCREEN_SAT_Y_OFFSET);
+    if (gg_active()) {
+        short gx, gy;
+        if (!gauntlet_sheet_cell(slot, &gx, &gy)) return;
+        lx = (unsigned short)(gx + 0x80);
+        sy = (unsigned short)(gy + 0x80);
+    }
     s0 = s_next_sat_slot;
     s1 = (unsigned char)(s0 + 1u);
-    sat_write(s0, (unsigned short)(nes_y + SUBSCREEN_SAT_Y_OFFSET),
+    sat_write(s0, sy,
               RENDER_SPRITE_SIZE(1, 2), s1,
               RENDER_TILE_ATTR_FULL(pal, 0, 0, 0, CURSOR_VRAM_TILE), lx);
     /* Link on: the C box and the cursor follow in the same chain. */
-    sat_write(s1, (unsigned short)(nes_y + SUBSCREEN_SAT_Y_OFFSET),
+    sat_write(s1, sy,
               RENDER_SPRITE_SIZE(1, 2), (unsigned char)(s1 + 1u),
               RENDER_TILE_ATTR_FULL(pal, 0, 0, 1, CURSOR_VRAM_TILE),
               (unsigned short)(lx + 8u));
@@ -1283,7 +1422,8 @@ static void write_assignment_letter(unsigned char row, unsigned char col,
 static void draw_assignment_labels(void)
 {
     unsigned char b, c, b_row = 0xFFu, c_row, b_col = 0xFFu, c_col;
-    if (!game_profile_is_remix() || !s_active) return;
+    /* T-438: the Gauntlet sheet draws its letters inside its rows. */
+    if (!game_profile_is_remix() || !s_active || gg_active()) return;
     b = F_ram_0656;
     c = loadout_c_slot();
     if ((b <= 8u || b == 0x0Fu) && slot_owned(b) && hud_inventory_item_selectable(b)) {
@@ -1303,6 +1443,7 @@ static void draw_assignment_labels(void)
 static void redraw_assignment_rows(void)
 {
     if (!game_profile_is_remix()) return;
+    if (gg_active()) { inventory_pause_refresh_actions(); return; }
     write_inventory_row(6u);
     write_inventory_row(8u);
     draw_assignment_labels();
@@ -1332,7 +1473,9 @@ static unsigned char grid_cell_of(unsigned char slot)
 
 static unsigned char grid_row_of(unsigned char slot)
 {
-    unsigned char cell = grid_cell_of(slot);
+    unsigned char cell;
+    if (gg_active()) return gauntlet_sheet_row_of(slot);
+    cell = grid_cell_of(slot);
     return (unsigned char)((cell != 0xFFu && (cell & 4u)) ? 1u : 0u);
 }
 
@@ -1340,6 +1483,7 @@ static unsigned char grid_row_of(unsigned char slot)
 static unsigned char grid_at_left_edge(void)
 {
     unsigned char cell, c;
+    if (gg_active()) return gauntlet_sheet_at_left_edge(s_cursor_slot);
     if (!hud_inventory_item_selectable(s_cursor_slot)) return 1u;
     cell = grid_cell_of(s_cursor_slot);
     if (cell == 0xFFu) return 1u;
@@ -1352,6 +1496,11 @@ static unsigned char grid_at_left_edge(void)
 static void grid_enter_row(unsigned char row)
 {
     unsigned char pass, c;
+    if (gg_active()) {
+        unsigned char s = gauntlet_sheet_enter_row(row);
+        if (s != 0xFFu) s_cursor_slot = s;
+        return;
+    }
     for (pass = 0u; pass < 2u; ++pass, row ^= 1u)
         for (c = 0u; c < 4u; ++c) {
             unsigned char slot = grid_slot((unsigned char)(row * 4u + c));
@@ -1379,6 +1528,10 @@ void inventory_pause_write_row(unsigned char row, const unsigned short *cells)
 void inventory_pause_refresh_actions(void)
 {
     unsigned short r;
+    if (gg_active()) {
+        for (r = GS_BOX_FIRST_ROW; r <= GS_BOX_LAST_ROW; ++r) write_inventory_row(r);
+        return;
+    }
     for (r = PAUSE_ACTIONS_FIRST_ROW; r <= PAUSE_ACTIONS_LAST_ROW; ++r)
         write_inventory_row((unsigned short)(r - NES_VSCROLL_NES_ROW_OFFSET));
     draw_assignment_labels();   /* rows 6/8 carry the B/C letters */
@@ -1555,14 +1708,16 @@ void inventory_subscreen_tick(unsigned char joy_state)
 
     /* T-256: the Remix actions list / pages take the pad while focused;
      * Left at the grid's left edge (or with nothing selectable) enters it. */
-    if (game_profile_is_remix()) {
+    if (sheet_actions()) {
         unsigned char focused = (unsigned char)(pause_actions_list_focused() ||
                                                 pause_actions_page_open());
         /* The list and pages read physical buttons ("A EDIT ... B BACK"):
          * undo the Remix BUTTON SWAP the host applied for gameplay, or
          * toggling it on the options page would turn B into A at once. */
         unsigned char menu_joy = joy_state, menu_pressed = pressed;
-        if (options_consumer_get_ab_swap()) {
+        /* T-438: Original always swaps A/B for play (main.c
+         * effective_ab_swap); its Gauntlet list reads the physical pad too. */
+        if (options_consumer_get_ab_swap() || (gg_active() && !game_profile_is_remix())) {
             menu_joy = swap_ab_bits(joy_state);
             menu_pressed = swap_ab_bits(pressed);
         }
@@ -1594,12 +1749,18 @@ void inventory_subscreen_tick(unsigned char joy_state)
              * restore the B slot. */
             unsigned char b_slot = F_ram_0656;
             F_ram_0656 = s_cursor_slot;
-            hud_move_inventory_item((unsigned char)(pressed & 0x0Fu));
+            if (gg_active())
+                F_ram_0656 = gauntlet_sheet_move(s_cursor_slot, (unsigned char)(pressed & 0x0Fu));
+            else
+                hud_move_inventory_item((unsigned char)(pressed & 0x0Fu));
             s_cursor_slot = F_ram_0656;
             F_ram_0656 = b_slot;
             g_inventory.selected_b_item = b_slot;
         } else {
-            hud_move_inventory_item((unsigned char)(pressed & 0x0Fu));
+            if (gg_active())
+                F_ram_0656 = gauntlet_sheet_move(F_ram_0656, (unsigned char)(pressed & 0x0Fu));
+            else
+                hud_move_inventory_item((unsigned char)(pressed & 0x0Fu));
             s_cursor_slot = F_ram_0656;
             g_inventory.selected_b_item = s_cursor_slot;
             extern void roomrom_set_b_item_from_inv_cursor(unsigned char);

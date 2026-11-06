@@ -528,6 +528,8 @@ extern unsigned char enrt_rotate_object_location(unsigned char cosine_bits,
                                                  unsigned char sine_bits,
                                                  unsigned int slot);
 
+#include "../player/fairy_abilities.h"
+#include "../../state/game_profile.h"
 #define PF_WORLD_IS_FILLING_HEARTS F_ram_0063_R
 extern void roomrom_main_link_end_move_from_object(void);   /* engine main.c */
 #define PF_LINK_STATE              F_ram_00AC_R
@@ -578,27 +580,38 @@ void enrt_update_pond_fairy(unsigned int slot)
 {
     unsigned char st;
     draw_fairy(slot);              /* DrawFairy */
-    st = (unsigned char)PF_STATE(1u);
+    st = (unsigned char)PF_STATE(1u) & 0x7Fu;
     if (st == 0u) {
         /* Link at the pond edge: Y $AD, X in [$70, $81). */
         if ((unsigned char)PF_LINK_Y != 0xADu) return;
         if ((unsigned char)PF_LINK_X < 0x70u) return;
         if ((unsigned char)PF_LINK_X >= 0x81u) return;
         PF_STATE(1u) = (uint8_t)(st + 1u);
+        if (game_profile_is_remix()) {
+            const unsigned char reward=fairy_reward_for_room(F_ram_00EB_R3);
+            if(reward && !(g_fairy_rewards & reward))PF_STATE(1u)|=0x80u;
+            g_fairy_rewards |= reward;
+        }
         PF_LINK_STATE = 0x40u;
         PF_WORLD_IS_FILLING_HEARTS = 0x40u;
         return;
     }
     if (st == 1u) {
         if (!PF_WORLD_IS_FILLING_HEARTS) {
-            PF_STATE(1u) = 2u;
+            PF_STATE(1u) = (PF_STATE(1u)&0x80u)|2u;
             PF_TIMER(1u) = 0x50u;
             return;                    /* A = $50 fails CMP #$02 */
         }
     } else if (st == 2u) {
         if ((unsigned char)PF_TIMER(1u) == 0u) {
+            const unsigned char first=(unsigned char)PF_STATE(1u)&0x80u;
             PF_STATE(1u) = 3u;
             PF_LINK_STATE = 0u;
+            if(first && game_profile_is_remix()) {
+                /* Z_01 item-taken song request; new reward only. */
+                F_ram_0600_R=0x08u;
+                fairy_demo_begin(fairy_action_player(0u),fairy_reward_for_room(F_ram_00EB_R3));
+            }
         }
     } else {
         return;

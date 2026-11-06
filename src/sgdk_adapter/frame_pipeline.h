@@ -11,6 +11,7 @@
 /* Boot, after a successful heap wall: snapshot buffers come from the SGDK
  * heap. Returns frame_pipeline_ready (0 = pipeline disabled, probe-visible). */
 unsigned char frame_pipeline_init(void);
+void frame_pipeline_boot_reset(void);
 extern unsigned char frame_pipeline_ready;
 /* Incremented by every commit (each empties the SGDK DMA queue). */
 extern unsigned long frame_pipeline_commits;

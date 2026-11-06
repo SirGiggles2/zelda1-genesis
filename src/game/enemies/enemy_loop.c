@@ -20,6 +20,10 @@
  * promoted version under src/state/.
  */
 
+#include "../room/mausoleum.h"
+#include "../gauntlet/gauntlet_runtime.h"
+#include "../gauntlet/gauntlet_clear_drop.h"
+#include "../room/mausoleum_boss.h"
 #include "enemy_loop.h"
 #include "../room/room_dispatch.h"
 #include "../cave/cave_dispatch.h"          /* cave_update_cave_person (T-133) */
@@ -149,6 +153,17 @@ extern void core_reset_obj_metastate(unsigned int slot);
 static void uw_person_init_dispatch_by_level(unsigned int slot)
 {
     unsigned char level = (unsigned char)F_ram_0010_R;  /* CUR_LEVEL */
+    /* T-436 Gauntlet shop / gambling room: the old man is the NES cave
+     * person (Z_07.asm InitObject JMP InitCave for types >= $6A); the
+     * object loop then runs UpdateCavePerson for him. */
+    if (gg_active()) {
+        const unsigned char cave = gg_room_cave_person((unsigned char)F_ram_00EB_R);
+        if (cave) {
+            ENEMY_TYPE(slot) = cave;
+            cave_init_person(slot);
+            return;
+        }
+    }
     /* Z_01.asm:1003 preamble: PersonTextPtr ($045F) = TextboxLineAddrsLo+2
      * ($A4, front of the first line). T-166: missing, so the first line
      * streamed from whatever the pointer held (L1 old man: NT $2103+, the
@@ -1388,7 +1403,10 @@ static void enemy_loop_room_init_impl(unsigned char room_id, unsigned char scene
      * Cave dweller / cellar keese paths run inside step 2 even when
      * step 1 returns 0 — handle those by re-checking template type
      * after spawn-pos call. */
-    (void)scene_id;
+    if (mausoleum_enter(room_id, (unsigned char)(scene_id == 0u && level == 0u))) {
+        boss_framework_room_init(room_id);
+        return;
+    }
     unsigned char loaded = enemy_room_load_objects(room_id);
     enemy_assign_spawn_positions(room_id, enemy_room_template_id());
 
@@ -1526,6 +1544,7 @@ void enemy_loop_init_object(unsigned int slot, unsigned char t)
     F_ram_0000_R = t;               /* [00] holds the object type */
     native_init_obj_attr(slot, t);  /* NES Z_07.asm:5566 @FetchAttrs */
     native_init_obj_hp(slot, t);    /* NES Z_07.asm:5576 HP nibble */
+    if (t == 0x1Eu && mausoleum_guard(slot)) MON_HP(slot) *= 2u;
     if (t >= 0x6Au) {               /* Z_07.asm:5581 JMP InitCave */
         cave_init_person(slot);
         return;
@@ -1567,7 +1586,7 @@ static void enemy_loop_arm_fix_probe(void)
      * pins A4 at $FF8000, so RAM(0x77D0) would write $FFFF7D0 which is
      * outside 68K work RAM. Probe Lua writes domain "68K RAM" offset
      * 0x77D0 = physical $FF77D0. */
-    volatile unsigned char *arm = (volatile unsigned char *)0x00FF77D0UL;
+    volatile unsigned char *arm = (volatile unsigned char *)NDBG_ADDRESS(0x00FF77D0UL,NDBG_ENEMY_FIX_OFF);
 
     unsigned char m0 = arm[0];
     unsigned char m1 = arm[1];
@@ -1640,7 +1659,7 @@ static void enemy_loop_arm_fix_probe(void)
 extern void combat_deal_damage(unsigned int slot);
 static void enemy_loop_combat_force_kill_hook(void)
 {
-    volatile unsigned char *arm = (volatile unsigned char *)0x00FF77E0UL;
+    volatile unsigned char *arm = (volatile unsigned char *)NDBG_ADDRESS(0x00FF77E0UL,NDBG_DAMAGE_OFF);
     unsigned char m0 = arm[0];
     unsigned char m1 = arm[1];
     if (m0 != 0x44u || m1 != 0x44u) return;  /* not 'D','D' */
@@ -1769,8 +1788,45 @@ void enemy_loop_play_tail(unsigned char in_uw)
     enemy_loop_check_zora();
 }
 
+void enemy_loop_wake_mausoleum(unsigned int slot, unsigned char x, unsigned char y)
+{
+    clear_slot_scratch(slot);
+    ENEMY_TYPE(slot)=0x1Eu;
+    ENEMY_X(slot)=x;
+    ENEMY_Y(slot)=y;
+    ENEMY_ALIVE_FLAG(slot)=0xFFu;
+    ENEMY_MOVE_TIMER(slot)=63u;
+}
+
+/* Conservative MP admission distance to the extra scaled body around the
+ * ordinary16px foot anchor. FFFF means ordinary actor: keep its old filter.
+ * Chebyshev distance preserves both-axis broad-phase corners. */
+unsigned short enemy_loop_mausoleum_boss_distance(unsigned int slot, short x, short y)
+{
+    short dx, dy;
+    unsigned char extra;
+    if (!mausoleum_boss_role(slot)) return 0xFFFFu;
+    extra = (unsigned char)(8u * (mausoleum_boss_scale(slot) - 1u));
+    dx = (short)ENEMY_X(slot) - x;
+    dy = (short)ENEMY_Y(slot) - extra - y;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    dx = dx > extra ? dx - extra : 0;
+    dy = dy > extra ? dy - extra : 0;
+    return (unsigned short)(dx > dy ? dx : dy);
+}
+
+/* Boss roles initialize ordinary combat attributes without Armos scenery mutation. */
+void enemy_loop_prepare_mausoleum_boss(unsigned int slot)
+{
+    native_init_obj_attr(slot, 0x1Eu);
+    ENEMY_ALIVE_FLAG(slot) = 0u;
+}
+
 void enemy_loop_tick(void)
 {
+    mausoleum_tick();
+    mausoleum_boss_tick();
     unsigned int slot;
     unsigned char world_chase_x, world_chase_y;
     /* enemy_fix arm-hook: check magic + consume on first call only. */
@@ -1864,6 +1920,7 @@ void enemy_loop_tick(void)
         t = (unsigned char)ENEMY_TYPE(slot);
         if (t == 0u || t >= ENEMY_LOOP_TYPE_MAX) continue;
         ENEMY_THROWER_SLOT = (unsigned char)slot;
+        if (mausoleum_boss_intercept_update(slot)) continue;
         /* T-251: a single pre-loop chase point cannot select different
          * nearest players for different enemies. Keep NES world decoy/
          * food timing once, and adapt the point at its actual consumer.
@@ -1945,6 +2002,13 @@ void enemy_loop_tick(void)
      * door state opens shutters from ShutterTrigger ($4CE). */
     if ((unsigned char)F_ram_0010_R != 0u)
         room_check_underworld_secrets();
+    /* T-265: Gauntlet run clock, entrance merchant and crypt floor (also in
+     * the graveyard during a Gold Armos floor). No-op outside a run. */
+    if (gg_active())
+        gg_play_tick(F_ram_00EB_R, F_ram_0070_R, F_ram_0084_R, F_ram_0098_R);
+    /* Gauntlet room-clear small prize, after the all-dead trigger above. */
+    if (gg_active())
+        gg_clear_drop_tick();
 }
 
 void enemy_loop_force_spawn_slow_octorock(unsigned int slot,

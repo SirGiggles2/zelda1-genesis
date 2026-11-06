@@ -49,7 +49,10 @@ typedef struct PlayerRam {
      * Drained C: LinkCtx and transition OW step observation.
      * Coverage: PARTIAL per-actor functional warp context, same128B stride.
      * Stance: EXTEND named reserve bytes, no RAM5-11 migration. */
-    unsigned char reserved[45];
+    union {
+        unsigned char reserved[45];
+        FairyAction fairy_action;
+    };
     unsigned char warp_exit_host;
     signed char warp_prev_grid;
 } PlayerRam;
@@ -157,6 +160,8 @@ GR_ASSERT_OFF(PlayerRam, host_frame, 78u);
 GR_ASSERT_OFF(PlayerRam, host_anim_tick, 79u);
 GR_ASSERT_OFF(PlayerRam, host_draw_pending, 80u);
 GR_ASSERT_OFF(PlayerRam, reserved, 81u);
+GR_ASSERT_OFF(PlayerRam, fairy_action, 81u);
+_Static_assert(sizeof(FairyAction)<=45u, "fairy actions fit existing native player reserve");
 GR_ASSERT_OFF(PlayerRam, warp_exit_host, 126u);
 GR_ASSERT_OFF(PlayerRam, warp_prev_grid, 127u);
 _Static_assert(81u + sizeof(((PlayerRam *)0)->reserved) + 2u == PLAYER_RAM_STRIDE, "record reserve tail");

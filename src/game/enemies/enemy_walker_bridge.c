@@ -32,6 +32,8 @@
  *   z01_abs                               -> trivial native one-liner
  */
 
+#include "../room/mausoleum.h"
+#include "../gauntlet/gauntlet_runtime.h"   /* gg_active (T-436) */
 #include "combat/link_collision_dispatch.h"
 #include "combat/collision_dispatch.h"   /* collision_get_colliding_tile_moving */
 #include "world/draw_dispatch.h"
@@ -359,8 +361,11 @@ void c_obj_shove(unsigned int slot)
          * grumble moblin ($36) OR a person ($4B..$52). */
         {
             unsigned char t1 = (unsigned char)ENEMY_TYPE(1u);
+            /* T-436: a Gauntlet shop/gambling old man is a cave person
+             * ($6A+) in a dungeon room; he blocks like the UW people. */
             int is_person = (t1 == 0x36u) ||
-                            ((t1 >= 0x4Bu) && (t1 < 0x53u));
+                            ((t1 >= 0x4Bu) && (t1 < 0x53u)) ||
+                            gg_cave_person_blocks(t1);
             if (is_person) {
                 shove_check_person_blocking();
                 if (F_ram_000F_R3 == 0u) {
@@ -1256,6 +1261,11 @@ void enrt_init_armos_or_flying_ghini(unsigned int slot)
             goto FinishInit;
         }
 
+        if (mausoleum_guard(slot)) {
+            F_ram_0394_O(slot)=3u;
+            ENEMY_WALK_SPEED(slot)=ENEMY_RNG_B(slot)<0x80u ? 0x40u : 0xC0u;
+            goto FinishInit;
+        }
         /* Step 4: Armos secret-room scan. */
         unsigned char chosen_tile = 0x70u;        /* default: stairs. */
         unsigned char matched = 0u;

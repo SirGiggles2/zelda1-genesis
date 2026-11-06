@@ -21,6 +21,7 @@ unsigned char roomrom_uw_cellar_source_for_cellar(unsigned char level,
                                                   unsigned char *out_source);
 
 /* Returns 1 if room_id belongs to this level/quest's ten-entry cellar list. */
+void roomrom_uw_cellar_cache_drop(void);
 unsigned char roomrom_uw_room_is_cellar(unsigned char level,
                                         unsigned char quest,
                                         unsigned char room_id);

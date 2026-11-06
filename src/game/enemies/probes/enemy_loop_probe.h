@@ -160,11 +160,12 @@
  * gameplay must not run enemy_loop_probe_run(), because that force-spawns
  * an 11-slot stress harness and makes A+B+C debug mode crawl. Probe Lua
  * scripts that need the harness write "EP" here before entering engine. */
-#define ENEMY_LOOP_PROBE_CONTROL_BASE 0x00FF73FCUL
+#include "../../../state/native_debug_layout.h"
+#define ENEMY_LOOP_PROBE_CONTROL_BASE NDBG_ADDRESS(0x00FF73FCUL,NDBG_CONTROL_OFF+4u)
 #define ENEMY_LOOP_PROBE_ARM0         0x45u  /* 'E' */
 #define ENEMY_LOOP_PROBE_ARM1         0x50u  /* 'P' */
 
-#define DEBUG_PROBE_CONTROL_BASE      0x00FF73F8UL
+#define DEBUG_PROBE_CONTROL_BASE      NDBG_ADDRESS(0x00FF73F8UL,NDBG_CONTROL_OFF)
 #define DEBUG_PROBE_ARM0              0x52u  /* 'R' */
 #define DEBUG_PROBE_ARM1              0x50u  /* 'P' */
 #define DEBUG_PROBE_FLAGS_OFF         2u

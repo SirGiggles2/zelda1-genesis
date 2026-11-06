@@ -4,6 +4,7 @@
  *           extra owner; multi-piece clouds/full H32 policy remain separate.
  * Stance: EXTEND presentation ownership; no gameplay state or SGDK IO. */
 #include "mp_sprite_runtime.h"
+#include "ground_shadow.h"
 #include <stdint.h>
 #include "sprite_slots.h"
 #include "render_abi.h"
@@ -79,6 +80,9 @@ void mp_sprite_overlay_compose(const render_sprite_entry_t *entries,
         if(slot>=64u || seen[slot]) break;
         seen[slot]=1u; order[n++]=slot;
         if(slot>=ROOMROM_SPRITE_SLOT_ENEMY_FIRST &&
+           /* Optional footprints stay behind gameplay. The ring rotates
+            * dynamic descriptors, so omit them while browsing instead. */
+           (s_overlay_base[slot].attribut & 2047u) != GROUND_SHADOW_TILE &&
            !(s_overlay_hand>=ROOMROM_SPRITE_SLOT_ENEMY_FIRST &&
              (slot==s_overlay_hand || slot==s_overlay_hand+1u)) &&
            /* Keep sprites whose lower rows intersect the visible screen. */

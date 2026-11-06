@@ -7,16 +7,20 @@
 #include "intro_phase.h"
 #include "render_abi.h"
 #include "../sgdk_adapter/frame_pipeline.h"
+#include "../state/scene_workspace_boot.h"
+#include "../state/native_debug_layout.h"
+#include "../game/world/ending_render.h"
 #include "controller_abi.h"
 #include "engine_runtime.h"
 #include "engine_state.h"   /* roomrom_main_set_quest */
 
 #define A4_EXPECTED 0x00FF8000UL
-#define PROBE_BASE ((volatile u8 *) 0x00FF7000UL)
+#define PROBE_BASE ((volatile u8 *)NDBG_ADDRESS(0x00FF7000UL,NDBG_BOOT_OFF))
 #define ABS_RAM ((volatile u8 *) 0x00FF8000UL)
 #define VDP_CTRL_WORD (*(volatile u16 *) 0x00C00004UL)
 #define PASS_FRAME_LIMIT 180U
 #include "../game/items/debug_unlock_all.h" /* gameplay session flag; no title shortcut */
+#include "../game/debug/title_debug.h"
 #include "../game/debug/state_dump.h"   /* A+B+C+Start freeze + dump */
 #include "../game/audio/audio_dispatch.h"
 
@@ -29,6 +33,7 @@ extern void fs_tick(void);
 extern unsigned char g_fs_back_requested;
 extern unsigned char g_fs_handoff_requested;
 extern unsigned char g_fs_handoff_slot;
+#include "../game/gauntlet/gauntlet_runtime.h"
 
 /* Persistent NES-format saves (T-100). src/state is on the include path. */
 #include "save_game.h"
@@ -168,8 +173,29 @@ static void debug_poll_title(void)
     intro_phase_step();
 
     joy = JOY_readJoypad(JOY_1);
+    {
+        unsigned char quest = title_debug_quest(joy, s_prev_joy);
+        if (quest) {
+            s_prev_joy = joy;
+            render_display_enable(0);
+            audio_music_play(0u);
+            game_profile_start_debug((unsigned char)(quest - 1u));
+            roomrom_main_set_quest(quest);
+            g_debug_session = 0u; /* Normal Redux items, rings and combos. */
+            roomrom_debug_enter();
+            title_debug_seed();
+            link_color_after_profile();
+            startup_triangle_arm(1u);
+            circle_transition_set_mode(1u);
+            RAM(0x0012u) = 3u;
+            RAM(0x0013u) = RAM(0x0011u) = RAM(0x0028u) = 0u;
+            s_state = COMBINED_STATE_ROOMROM;
+            probe_publish();
+            return;
+        }
+    }
     /* A or Start enters File Select. ABC+Start is handled by state_dump_poll
-     * above; no title shortcut bypasses the normal new/save-game path. */
+     * above; explicit directional debug chords are handled first. */
     {
         unsigned char start_now  = (joy & (BUTTON_A|BUTTON_START)) ? 1u : 0u;
         unsigned char start_prev = (s_prev_joy & (BUTTON_A|BUTTON_START)) ? 1u : 0u;
@@ -311,6 +337,9 @@ int debug_main_after_a4(bool hardReset)
 {
     (void) hardReset;
 
+    frame_pipeline_boot_reset();
+    scene_workspace_boot_init();
+    ending_render_boot_init();
     heap_wall_nes_mirror();
 
     /* T-377: configure detected adapters before title/File Select polling. */
@@ -340,6 +369,9 @@ int debug_main_after_a4(bool hardReset)
 
     while (TRUE)
     {
+        if(s_state!=COMBINED_STATE_ROOMROM && !ending_render_validate_mode(0u)){
+            ending_render_error();SYS_doVBlankProcess();continue;
+        }
         if (s_state == COMBINED_STATE_TITLE)
         {
             debug_poll_title();
@@ -364,6 +396,9 @@ int debug_main_after_a4(bool hardReset)
             if (g_fs_handoff_requested)
             {
                 g_fs_handoff_requested = 0u;
+                /* T-265: mark the Gauntlet before the profile/room bring-up so
+                 * no ordinary-file record (Remix discovery) is written. */
+                if (GG_FLAG_FS_REQUEST) g_gg_active = 1u;
 
                 /* fs_handoff_to_transpiled tears the screen down for the
                  * jump it used to make: display off, planes cleared, mode
@@ -430,6 +465,12 @@ int debug_main_after_a4(bool hardReset)
                 RAM(0x0013u) = 0u;
                 RAM(0x0011u) = 0u;
                 RAM(0x0028u) = 0u;
+                /* T-265: Ganon's Gauntlet replaces the quest start with its
+                 * intro screen (GameMode 8), then generated floors. */
+                if (GG_FLAG_FS_REQUEST) {
+                    GG_FLAG_FS_REQUEST = 0u;
+                    (void)gg_begin(g_fs_handoff_slot);
+                }
             }
         }
         else

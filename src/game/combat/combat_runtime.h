@@ -81,4 +81,6 @@ void roomrom_combat_animate_link_base(void);
 void roomrom_combat_update_rod(void);
 void roomrom_combat_update_rod_for_player(unsigned char player);
 
+void roomrom_combat_fairy_input(unsigned char player,unsigned char sword,
+    unsigned char direction,unsigned char admitted);
 #endif

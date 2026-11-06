@@ -4,6 +4,7 @@
  * STANCE: REPLACE (MD Remix file startup only; never dungeon/cave curtains).
  */
 #include "startup_triangle.h"
+#include "../items/combo_art.h"
 #include "../../abi/render_abi.h"
 
 typedef struct {
@@ -37,6 +38,10 @@ unsigned char startup_triangle_tick(void)
     const triangle_frame_t *frame;
     if (++s_frame >= 46u) {
         render_startup_triangle_finish();
+        /* T424: reveal masks borrow tiles1440..1514 after scene upload.
+         * Restore the overlapping persistent fire/diagonal banks before
+         * gameplay resumes. The finish flush restores maps, not patterns. */
+        combo_art_upload((const unsigned char *)0);
         s_state = 0u;
         return 1u;
     }

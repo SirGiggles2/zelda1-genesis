@@ -161,25 +161,35 @@ ALLOWLIST = (
 
 def is_banned(rel: str) -> tuple[bool, str]:
     """Return (banned, reason)."""
-    rel_posix = rel.replace("\\", "/")
+    rel_posix = rel.replace("\\", "/").lower()
+    from pathlib import PurePosixPath
+    parts = PurePosixPath(rel_posix).parts
+    if rel_posix.startswith("/") or ".." in parts or ":" in rel_posix:
+        return True, "unsafe package path"
+    rel_posix = "/".join(parts)
 
     for allow in ALLOWLIST:
-        if rel_posix == allow:
+        if rel_posix == allow.lower():
             return (False, "allowlist")
 
     for banned in BANNED_PATHS:
-        if rel_posix == banned:
+        if rel_posix == banned.lower():
             return (True, f"banned generated asset: {banned}")
 
     for prefix in BANNED_PREFIXES:
-        if rel_posix.startswith(prefix):
+        if rel_posix.startswith(prefix.lower()):
             return (True, f"banned prefix: {prefix}")
 
     for ext in BANNED_EXTENSIONS:
-        if rel_posix.lower().endswith(ext):
+        if rel_posix.endswith(ext):
             return (True, f"banned extension: {ext}")
 
     return (False, "ok")
+
+
+def rom_signature(prefix: bytes) -> bool:
+    """Recognize NES/linear Genesis ROM bytes even with a document suffix."""
+    return prefix.startswith(b"NES\x1a") or prefix[0x100:0x104] == b"SEGA"
 
 
 def partition_tree() -> tuple[list[str], list[str]]:

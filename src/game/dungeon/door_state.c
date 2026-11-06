@@ -25,6 +25,8 @@
 #include "../world/transfer_buf_drain.h"    /* transfer_buf_note_native_record */
 #include "../../state/game_profile.h"
 #include "../world/render/redux_chr.h"
+#include "../world/level_info_install.h"
+#include "../gauntlet/gauntlet_runtime.h"
 
 extern const unsigned char rooms_dungeons[];
 
@@ -109,14 +111,35 @@ static void read_door_types(unsigned char level, unsigned char quest,
 {
     unsigned short base;
     unsigned char attrsA, attrsB;
+    if (gg_active()) {
+        /* T-265: generated floor block (same A/B packing). */
+        const unsigned char *g = level_info_uw_attributes(level, quest);
+        if (g) {
+            attrsA = g[room_id];
+            attrsB = g[128u + room_id];
+            goto unpack;
+        }
+    }
     base = (level <= 6u) ? 0u : 768u;
     if (quest == 2u) base += 1536u;
     attrsA = rooms_dungeons[base + (unsigned short)room_id];
     attrsB = rooms_dungeons[base + 128u + (unsigned short)room_id];
+unpack:
     out[DOOR_DIR_N] = (unsigned char)((attrsA >> 5) & 7u);
     out[DOOR_DIR_S] = (unsigned char)((attrsA >> 2) & 7u);
     out[DOOR_DIR_E] = (unsigned char)((attrsB >> 2) & 7u);
     out[DOOR_DIR_W] = (unsigned char)((attrsB >> 5) & 7u);
+    if (gg_dynamite()) {
+        /* Dynamite: a wall slot whose door flag is set was blown open
+         * (uw_door_state_dynamite_open); it stays a bombed hole. Only
+         * that path sets a door flag on a wall slot. */
+        unsigned short a = room_flags_addr(room_id);
+        unsigned char flags = a ? (unsigned char)(nes_ram[a] & 0x0Fu) : 0u; /* native_ram bulk:dyn_addr */
+        unsigned char d;
+        for (d = 0u; d < DOOR_DIR_COUNT; d++)
+            if (out[d] >= DOOR_TYPE_WALL && out[d] < DOOR_TYPE_BOMBABLE && (flags & DOOR_DIR_BIT(d)))
+                out[d] = DOOR_TYPE_BOMBABLE;
+    }
 }
 
 /* LayOutDoors: clear CurOpenedDoors bits of doorways that are not true
@@ -226,7 +249,9 @@ void uw_door_state_prelayout_room(unsigned char room_id, unsigned char level,
     s_cur_opened = entering;
     flags_at = room_flags_addr(room_id);
     if (flags_at) s_cur_opened |= (unsigned char)(nes_ram[flags_at] & 0x0Fu); /* native_ram bulk:dyn_addr */
+    roomrom_uw_room_render_set_face_room(room_id);
     for (dir = 0u; dir < DOOR_DIR_COUNT; dir++) layout_door(dir, 1u);
+    roomrom_uw_room_render_set_face_room(0xFFu);
 
     for (dir = 0u; dir < DOOR_DIR_COUNT; dir++)
         s_door_types[dir] = save_types[dir];
@@ -388,6 +413,10 @@ static const unsigned char k_anim_face_idx[DOOR_DIR_COUNT][4] = {
  */
 static const unsigned char *door_face_tiles(unsigned char dir, unsigned char face)
 {
+    /* T-265 magnifying glass: without it a Gauntlet bomb wall shows the
+     * plain wall face instead of the Redux crack. */
+    if (face == 4u && dir < DOOR_DIR_COUNT && gg_secrets_hidden())
+        return gg_wall_face(dir);
     if (game_profile_is_remix())
         return &core_redux_door_faces[(unsigned short)dir * 60u +
                                       (unsigned short)(face - 1u) * 12u];
@@ -525,6 +554,25 @@ void uw_door_state_trigger_open(unsigned char dir_bit)
     trigger_open_door(dir_bit);
 }
 
+/* Dynamite (Remix Gauntlet, user 2026-11-06): a blast at door slot `bit`
+ * opens a key door (no key used), shutter or bomb wall, or blows a plain
+ * wall slot into a bombed hole when a floor room lies behind it. The
+ * normal UpdateDoors command animates it and sets both rooms' door flags
+ * (shutters excepted), so the hole persists for the floor. */
+unsigned char uw_door_state_dynamite_open(unsigned char bit)
+{
+    const unsigned char dir = dir_of_bit(bit);
+    const unsigned char t = s_door_types[dir];
+    if (!gg_dynamite() || (s_cur_opened & bit) || F_ram_0054_N2 != 0u) return 0u;
+    if (t == DOOR_TYPE_OPEN) return 0u;
+    if (t < DOOR_TYPE_BOMBABLE) {
+        if (!gg_wall_blastable(s_cur_room_id, dir)) return 0u;
+        s_door_types[dir] = DOOR_TYPE_BOMBABLE;
+    }
+    trigger_open_door(bit);
+    return 1u;
+}
+
 void uw_door_state_apply_walkability(void)
 {
     unsigned char dir;
@@ -631,8 +679,15 @@ static void layout_door(unsigned char dir, unsigned char plane)
     unsigned char face = door_face_index(dir);
     const unsigned char *src;
     unsigned char half, c, r, k;
-    if (face == 0u) return;
-    src = door_face_tiles(dir, face);
+    if (face == 0u) {
+        /* T-265: a generated wall may sit where the captured source room
+         * has a doorway; draw the shared wall face (walls keep their art
+         * in ordinary play, where source and attributes always agree). */
+        if (!gg_active() || dir >= DOOR_DIR_COUNT) return;
+        src = gg_wall_face(dir);
+    } else {
+        src = door_face_tiles(dir, face);
+    }
     k = 0u;
     for (half = 0u; half < 2u; ++half) {
         unsigned char cols = (dir == DOOR_DIR_E || dir == DOOR_DIR_W) ? 3u : 2u;

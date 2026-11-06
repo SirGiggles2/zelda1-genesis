@@ -4,6 +4,8 @@
  * (NATIVE_CORE chain) directly.
  */
 
+#include "../room/mausoleum.h"
+#include "../room/mausoleum_boss.h"
 #include "weapon_dispatch.h"
 #include "bomb.h"
 #include <stdint.h>
@@ -159,7 +161,9 @@ void weapon_wield_flute(void)
             F_ENEMY_USED_FLUTE_R = 1u;
         return;
     }
+    if (mausoleum_boss_recorder()) return;
     if (F_ram_0012_R != 0x05u) return;          /* GameMode */
+    if (mausoleum_recorder()) return;
     quest = F_ram_062D_R(F_ram_0016_R);   /* QuestNumbers */
     for (y = 10; y >= 0; --y)
         if (F_ram_00EB_R == k_flute_room_secrets_ow[(unsigned char)y]) break;

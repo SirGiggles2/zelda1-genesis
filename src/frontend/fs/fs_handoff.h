@@ -21,5 +21,10 @@ void fs_handoff_to_transpiled(uint8_t slot);
  * fs_handoff_to_transpiled before these are set. */
 extern unsigned char g_fs_handoff_requested;
 extern unsigned char g_fs_handoff_slot;
+/* T-265: the handoff starts Ganon's Gauntlet instead of the file's quest
+ * (byte 3 of the native Gauntlet flag block, src/state/game_ram_reserve.h). */
+#include "platform_abi.h"
+#include "game_ram_reserve.h"
+#define g_fs_handoff_gauntlet nes_ram[GR_GAUNTLET_OFF + 3u] /* native_ram bulk:image_ptr */
 
 #endif

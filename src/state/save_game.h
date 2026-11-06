@@ -21,6 +21,9 @@ unsigned char save_game_select_quest(unsigned char slot, unsigned char quest);
 unsigned char save_game_quest_available(unsigned char slot, unsigned char quest);
 /* Both quests beaten, one beaten with ZELDA, or GANON name exception. */
 unsigned char save_game_gauntlet_available(unsigned char slot);
+/* T-435: the file has cleared Ganon's Gauntlet once (seed entry unlocked). */
+unsigned char save_game_gauntlet_cleared(unsigned char slot);
+void save_game_gauntlet_mark_cleared(unsigned char slot);
 unsigned char save_game_quest_stat(unsigned char slot, unsigned char quest, unsigned char stat);
 /* stat: 0 hearts, 1 partial heart, 2 deaths. */
 void save_game_complete_quest(void);
@@ -31,6 +34,8 @@ unsigned char save_game_any_quest2_complete(void);
  * is loaded from the selected file/quest; independently checked records
  * are committed on real room entry. Original never writes these records. */
 void save_game_discovery_clear(void);
+/* RAM-only full exploration for the temporary title debug profile. */
+void save_game_discovery_debug_complete(void);
 void save_game_discovery_load(unsigned char slot, unsigned char quest);
 void save_game_discover_room(unsigned char room);
 unsigned char save_game_room_discovered(unsigned char room);
@@ -74,4 +79,5 @@ unsigned char save_game_slot_hearts(unsigned char slot);
 unsigned char save_game_slot_heart_partial(unsigned char slot);
 unsigned char save_game_slot_deaths(unsigned char slot);
 
+void save_game_fairy_load(unsigned char slot,unsigned char quest);
 #endif /* SAVE_GAME_H */

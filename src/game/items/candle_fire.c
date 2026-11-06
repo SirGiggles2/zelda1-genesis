@@ -21,6 +21,7 @@
 #include "../combat/combat_runtime.h"   /* T-116 Link item-use state */
 #include "candle_fire.h"
 #include "item_upgrades.h"
+#include "combo_effects.h"
 #include "bomb.h"
 #include <stdint.h>
 #include "platform_abi.h"
@@ -148,6 +149,8 @@ void roomrom_candle_fire_check_player_contact(void)
 {
     unsigned char x;
     for (x = 16u; x <= 17u; x++) {
+        combo_effect_player_contact(x);
+        roomrom_bomb_dynamite_player_contact(x);   /* Gauntlet dynamite */
         if (OBJ_STATE_(x) != 0x21u &&
             !(OBJ_STATE_(x) == 0x22u && OBJ_TIMER_(x) != 0u)) continue;
         fire_check_link(x, F_ram_0070_O2(x), F_ram_0084_O2(x));
@@ -160,7 +163,8 @@ static void draw_fire_and_check_link(unsigned char x)
     unsigned char left = FIRE_TILE_LEFT;
     unsigned char right = (unsigned char)(FIRE_TILE_LEFT + 2u);
     unsigned char attrs = bomb_fire_flash_attrs(x,
-        item_upgrade_candle() ? 0x01u : FIRE_ATTRS);
+        (item_upgrade_candle()||combo_fire_blue(x)) ? 0x01u : FIRE_ATTRS);
+    unsigned char right_attrs;
     unsigned char ox = F_ram_0070_O2(x);
     unsigned char oy = F_ram_0084_O2(x);
 
@@ -176,8 +180,15 @@ static void draw_fire_and_check_link(unsigned char x)
         unsigned char t = left; left = right; right = t;
         attrs ^= 0x40u;
     }
+    /* T-423: the stronger candle + rod fire shows both existing colors.
+     * Keep the animation's tile order/flip bits; ordinary fire stays uniform. */
+    right_attrs = attrs;
+    if (combo_fire_blue(x)) {
+        attrs = (unsigned char)((attrs & 0xFCu) | 0x01u);
+        right_attrs = (unsigned char)((right_attrs & 0xFCu) | FIRE_ATTRS);
+    }
     enemy_render_weapon_add_obj(x, left, attrs, ox, oy);
-    enemy_render_weapon_add_obj(x, right, attrs, (unsigned char)(ox + 8u), oy);
+    enemy_render_weapon_add_obj(x, right, right_attrs, (unsigned char)(ox + 8u), oy);
 
     fire_check_link(x, ox, oy);
 }
@@ -185,6 +196,15 @@ static void draw_fire_and_check_link(unsigned char x)
 /* UpdateFire. */
 void bomb_fire_update_fire(unsigned char x)
 {
+    const unsigned char kind=combo_effect_kind(x);
+    if(kind==COMBO_REMOTE_FIRE && combo_remote_active(COMBO_RAM->effect_owner[x-16u])) {
+        combo_remote_move(COMBO_RAM->effect_owner[x-16u],x);
+        /* Keep the normal last-two-ticks tree-secret tail observable. */
+        unsigned short left=COMBO_RAM->remote_left[COMBO_RAM->effect_owner[x-16u]];
+        shared_effect_set_timer(x,left>0x3Fu?0x3Fu:(unsigned char)left);
+        if(F_ram_0010!=0u)uw_dark_update_candle();
+        draw_fire_and_check_link(x);return;
+    }
     if (OBJ_STATE_(x) == 0x21u) {
         unsigned char saved = F_ram_0394_O(x);
         unsigned char moved;
@@ -193,12 +213,13 @@ void bomb_fire_update_fire(unsigned char x)
         object_move_object(x);
         moved = (unsigned char)(saved + F_ram_0394_O(x));
         F_ram_0394_O(x) = moved;
-        if (((moved & 0x80u) ? (unsigned char)(0u - moved) : moved) != 0x10u) {
+        if (((moved & 0x80u) ? (unsigned char)(0u - moved) : moved) < (kind==COMBO_FAST_FIRE?0x20u:0x10u)) {
             draw_fire_and_check_link(x);
             return;
         }
         shared_effect_set_timer(x, 0x3Fu);
         shared_effect_set_state(x, (unsigned char)(OBJ_STATE_(x) + 1u));
+        if(kind==COMBO_CHAIN_FIRE){shared_effect_set_state(x,0x12u);shared_effect_set_timer(x,0u);return;}
     }
     /* Standing fire. */
     if (OBJ_TIMER_(x) == 0u) {

@@ -9,6 +9,7 @@
 #include "platform_abi.h"
 #include "../../state/weapon_state.h"
 #include "../items/sword_shot.h"
+#include "../items/combo_effects.h"
 #include "world_state.h"       /* CUR_ROOM_ID */
 #include "progress_state.h"    /* CUR_LEVEL, SAVEFILE_PTR_LO/HI, SUBMODE_VALUE,
                                 * MODE_VALUE */
@@ -26,6 +27,7 @@
 #include "hud/hud_runtime.h"    /* visited dungeon map refresh cue */
 #include "world/transfer_buf_drain.h" /* new room owns fresh NT/attribute state */
 #include "world/level_info_install.h" /* level_info_apply_q2_patch */
+#include "gauntlet/gauntlet_runtime.h" /* Golden Map / Golden Compass */
 #include "world/progress_dispatch.h" /* progress_update_world_curtain_effect,
                                       * progress_reset_room_tile_obj_info */
 #include "combat/collision_dispatch.h" /* collision_get_collidable_tile_still */
@@ -464,6 +466,8 @@ void room_update_mode3_unfurl(void)
 unsigned char room_link_tunic_color(unsigned char ring)
 {
     static const unsigned char k_link_colors[3] = { 0x29u, 0x32u, 0x16u }; /* LinkColors_CommonCode */
+    /* T-265 Gauntlet purple tunic (InvRing 3, MD Remix only): NES $14. */
+    if (game_profile_is_remix() && ring == 3u) return 0x14u;
     if (ring >= 3u) ring = 0u;
     if (game_profile_is_remix() && ring == 1u) return 0x22u;
     return k_link_colors[ring];
@@ -474,7 +478,7 @@ void room_patch_level_palette_link_color(void)
     const unsigned char slot = (unsigned char)SAVE_SLOT_INDEX;
     const unsigned char row_off = SaveSlotToPaletteRowOffset[slot & 3u];
     const unsigned char ring = F_ram_0662;
-    if (ring < 3u) MenuPalettesTransferBuf[20u + row_off] = room_link_tunic_color(ring);
+    if (ring < 3u || (ring == 3u && game_profile_is_remix())) MenuPalettesTransferBuf[20u + row_off] = room_link_tunic_color(ring);
     F_ram_6B92_N2 = MenuPalettesTransferBuf[20u + row_off];
 }
 
@@ -587,14 +591,14 @@ static unsigned char room_has_item_by_level(unsigned char base_offset)
 
 unsigned char room_has_compass(void)
 {
-    /* drain at room_runtime.c:39-41. */
-    return room_has_item_by_level(16u);
+    /* drain at room_runtime.c:39-41. Gauntlet Golden Compass: every floor. */
+    return (unsigned char)(room_has_item_by_level(16u) | gg_golden_compass());
 }
 
 unsigned char room_has_map(void)
 {
-    /* drain at room_runtime.c:43-45. */
-    return room_has_item_by_level(17u);
+    /* drain at room_runtime.c:43-45. Gauntlet Golden Map: every floor. */
+    return (unsigned char)(room_has_item_by_level(17u) | gg_golden_map());
 }
 
 void room_update_triforce_position_marker(void)
@@ -1589,7 +1593,7 @@ static unsigned char tile_obj_weapon_collides(unsigned int slot, unsigned char w
     F_ram_0004_R = (uint8_t)((unsigned char)TO_OBJ_X(weapon) + 8u);
     F_ram_0005_R = (uint8_t)((unsigned char)TO_OBJ_Y(weapon) + 8u);
     world_get_object_middle(slot);
-    return collision_do_objects_collide(0x10u);
+    return collision_do_objects_collide(combo_secret_radius(weapon,0x10u));
 }
 
 /* UpdateRockOrGravestone ($62 rock, $65 gravestone, $66). */

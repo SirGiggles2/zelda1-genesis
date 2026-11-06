@@ -215,7 +215,9 @@ static void strip_draw(unsigned char show_name)
         g_boss_strip_live = 1u;
         s_drawn_fill = 0xFFu;
     }
-    if (s_strip_gen != g_boss_overlay_gen || s_drawn_fill == 0xFFu) {
+    if (g_boss_overlay.name_id == BOSS_NAME_GOLD_ARMOS) {
+        s_strip_gen = g_boss_overlay_gen;
+    } else if (s_strip_gen != g_boss_overlay_gen || s_drawn_fill == 0xFFu) {
         unsigned short sum = 0u, den, px;
         s_strip_gen = g_boss_overlay_gen;
         for (i = 0u; i < g_boss_overlay.bar_count; ++i)

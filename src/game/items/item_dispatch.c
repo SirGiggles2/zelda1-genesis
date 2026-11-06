@@ -19,17 +19,25 @@
 #include "../../state/inventory.h"   /* T2.7: inventory_add_heart_container */
 #include "../../state/game_profile.h"
 #include "../../state/player_state.h"
+#include "../gauntlet/gauntlet_runtime.h"   /* gg_active */
 
 /* NES source: Redux arrows.asm:ShopArrow / GiveArrowDrop.
  * Drained C: item_take_item / existing native cave and dropped-item paths.
  * Coverage: PARTIAL(ammunition grants; persistence migration separate).
  * Stance: EXTEND saved0677, independent of currency and option switches. */
+unsigned char item_arrow_ammo_cap(void)
+{
+    const unsigned char type = F_ram_0659_R;
+    if (type == 0u || type > 3u) return 0u;       /* 3 = Gauntlet light arrow */
+    if (gg_bag_quiver() && game_profile_is_remix()) return GG_BAG_QUIVER_CAP;
+    return type >= 2u ? 60u : 30u;
+}
+
 void item_add_arrow_ammunition(unsigned char amount)
 {
-    unsigned char type, cap, sum;
+    unsigned char cap, sum;
     if (!game_profile_is_remix()) return;
-    type = F_ram_0659_R;
-    cap = type == 2u ? 60u : type == 1u ? 30u : 0u;
+    cap = item_arrow_ammo_cap();
     sum = (unsigned char)(F_ram_0677_R + amount);
     F_ram_0677_R = sum < cap ? sum : cap;
 }
@@ -201,8 +209,11 @@ void item_take_item_for_player(unsigned char item_id, unsigned char player)
          * and ownership; an extended drop ID is not a legacy table index. */
         if (F_ram_0659_R == 0u) F_ram_0659_R = 1u;
         item_add_arrow_ammunition(5u);
-        item_id = F_ram_0659_R == 2u ? 9u : 8u;
+        item_id = F_ram_0659_R >= 2u ? 9u : 8u;
     }
+    /* Ganon's Gauntlet (user 2026-11-05): plain arrows are never a big
+     * item; a placed or awarded bow carries wooden arrows so it is usable. */
+    if (item_id == 0x0Au && gg_active() && F_ram_0659_R == 0u) F_ram_0659_R = 1u;
     ITEM_SFX_PRIMARY = 8u;
     if (item_id == 0x0Eu) {
         ITEM_SFX_PRIMARY = 2u;
@@ -240,4 +251,17 @@ void item_take_item_for_player(unsigned char item_id, unsigned char player)
     }
     core_set_item_value((unsigned int)(unsigned char)ITEM_VALUE_SCRATCH,
                         (unsigned int)item_slot);
+}
+
+/* T315: reuse the safe Magical Sword item metadata for the existing lift/audio
+ * owner, then publish the native Master Sword tier. Renderer uses the earned
+ * tier for the custom sword art; the legacy pickup ID remains in table bounds. */
+unsigned char item_take_master_sword_for_player(unsigned char player)
+{
+    if (!game_profile_is_remix() || ITEM_SWORD_LEVEL >= 4u) {
+        return 0u;
+    }
+    item_take_item_for_player(3u, player);
+    ITEM_SWORD_LEVEL = 4u;
+    return 1u;
 }

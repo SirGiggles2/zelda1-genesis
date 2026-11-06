@@ -6,6 +6,7 @@
 #include "fs_render.h"
 #include "fs_phase.h"
 #include "fs_input.h"
+#include "fs_handoff.h"   /* T-265 Gauntlet handoff flag */
 #include "fs_options.h"
 #include "render_abi.h"
 #include "audio_abi.h"
@@ -297,6 +298,12 @@ static void file_step(uint8_t edge) {
     }
     if (edge&(FS_BTN_A|FS_BTN_START)) {
         if (s_file_row<2u && save_game_select_quest(s_file_slot,s_file_row)) {
+            g_fs_handoff_gauntlet=0u;
+            s_fs_cursor=s_file_slot; s_fs_phase=FS_HANDOFF; return;
+        } else if (s_file_row==2u && save_game_gauntlet_available(s_file_slot)) {
+            /* T-265: the file's current quest profile loads; the runtime then
+             * replaces inventory/progress in RAM only (no quest save). */
+            g_fs_handoff_gauntlet=1u;
             s_fs_cursor=s_file_slot; s_fs_phase=FS_HANDOFF; return;
         } else if (s_file_row==4u && save_game_slot_mode(s_file_slot)) {
             s_fs_phase=FS_OPTIONS; fs_options_enter(); return;
@@ -326,9 +333,15 @@ static void register_enter(uint8_t slot) {
 }
 
 static void register_step(uint8_t edge) {
-    if (edge & (FS_BTN_B|FS_BTN_C)) {
+    if (edge & FS_BTN_C) {
         s_fs_cursor = s_reg_rename ? FS_ROW_RENAME : s_reg_slot;
         s_fs_phase = FS_LOAD;
+        return;
+    }
+    if (edge & FS_BTN_B) {                      /* custom FS: B = backspace */
+        if (s_reg_pos) --s_reg_pos;
+        s_reg_name[s_reg_pos] = SPACE_TILE;
+        register_redraw();
         return;
     }
     if (edge & FS_BTN_START) {

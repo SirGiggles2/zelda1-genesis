@@ -14,6 +14,11 @@
 #include "render_abi.h"
 #include "sprite_slots.h"
 #include "mp_sprite_runtime.h"
+#include "ground_shadow.h"
+#include "charge_glint.h"
+#include "../../player/fairy_abilities.h"
+#include "player_state.h"
+#include "../ow_scroll.h"
 #include "../../../../engine/src/vram_layout.h"
 /* FU3+FU4: renderer reads from atlas/items_chr_x4 (byte-identical to
  * legacy expanded_sprite_chr via FU2).  ROOMROM_ITEM_TILE_* tile-index
@@ -24,6 +29,7 @@
 #include "../../../../engine/src/atlas/items_chr_x4.h"
 #include "../../../../engine/src/atlas/items_chr.h"
 #include "../../inventory/inventory_sprite_chr.h"
+#include "../../inventory/inventory_render.h"
 #include "../../../../engine/src/atlas/atlas_dispatch.h"
 
 /* Phase AA (2026-05-18 cleanup org): sub-pal routing moved to the
@@ -34,6 +40,7 @@
 #include "subpal_routing.h"
 #include "green_rupee.h"
 #include "../../items/arrow_diag_chr.h"    /* T-260 diagonal arrow */
+#include "../../items/combo_art.h"
 #include "../../../state/game_profile.h"
 #include "platform_abi.h"                   /* nes_ram: CurLevel, RoomId */
 #include "../../dungeon/uw_render.h"        /* level / quest of the UW room */
@@ -515,6 +522,7 @@ static void upload_remapped_rupee(const unsigned char *src, unsigned char atlas_
     render_chr_upload((unsigned short)((ROOMROM_ITEM_TILE_BASE + atlas_idx) * 32u), dst, 64u);
 }
 
+#include "master_sword_art.h"
 void roomrom_sprites_upload_items_chr(void)
 {
     /* FU3 (atlas pipeline): N sub-pal copies of the item atlas from the
@@ -526,7 +534,26 @@ void roomrom_sprites_upload_items_chr(void)
      * Items live at ROOMROM_ITEM_TILE_BASE — outside the SCENE_OBJ
      * range (1069..1204), so safe to re-upload per scene_load. */
     unsigned short variant = s_item_chr_variant;
+    inventory_ring_upload_chr(); /* Both art variants; profile activates after scene setup. */
     unsigned char  s;
+    if (variant) ground_shadow_upload(); /* Scene art variant is set before gameplay profile activation. */
+    if (variant) {
+        render_chr_upload(MASTER_SWORD_TILE*32u,master_sword_chr,sizeof master_sword_chr);
+        unsigned char warm,t,i,buf[32];
+        render_chr_upload(CHARGE_GLINT_TILE*32u,&charge_glint_chr[0][0],sizeof charge_glint_chr);
+        /* Six atlas tiles are vertical2 + horizontal4. Retain their
+         * silhouettes/transparent pixels, remap only the three ink shades. */
+        for(warm=0u;warm<2u;++warm)for(t=0u;t<6u;++t) {
+            const unsigned char *src=&core_redux_items_chr[t*32u];
+            for(i=0u;i<32u;++i) {
+                unsigned char hi=src[i]>>4,lo=src[i]&15u;
+                hi=hi?(hi==3u?(warm?7u:8u):(hi==2u?7u:6u)):0u;
+                lo=lo?(lo==3u?(warm?7u:8u):(lo==2u?7u:6u)):0u;
+                buf[i]=(unsigned char)((hi<<4)|lo);
+            }
+            render_chr_upload((unsigned short)(((warm?CHARGE_BLADE_ALT_TILE:CHARGE_BLADE_TILE)+t)*32u),buf,32u);
+        }
+    }
     for (s = 0; s < ROOMROM_ITEM_SUBPAL_COUNT; s++) {
         unsigned short vram_tile = (unsigned short)ROOMROM_ITEM_TILE_BASE_PAL(s);
         unsigned long  blob_off  = (unsigned long)(ROOMROM_ATLAS_ITEMS_X4_PER_PAL_BYTES)
@@ -554,6 +581,9 @@ void roomrom_sprites_upload_items_chr(void)
 
     /* T-260: user-drawn diagonal arrow for the Remix burst bomb. Two 8x16
      * columns into free atlas pairs; Original keeps its VRAM unchanged. */
+    /* T424: scene setup precedes gameplay profile activation. Prepare the
+     * reserved combo bank here even when the mode flag is not live yet. */
+    combo_art_upload(variant?core_redux_items_chr:&roomrom_atlas_items_x4[0][0]);
     if (game_profile_is_remix()) {
         render_chr_upload((unsigned short)((ROOMROM_ITEM_TILE_BASE + ARROW_DIAG_LEFT_ATLAS) * 32u),
                           &arrow_diag_chr[0], 64u);
@@ -591,6 +621,75 @@ static short link_draw_y(short y)
                                   F_ram_00EB))
         return (short)(y + 2);
     return y;
+}
+
+/* P11.14: presentation reads the native ground projection, never pose Y.
+ * Body visibility handles hidden/captured/transition actors; optional tail
+ * composition cannot evict any preceding gameplay sprite. */
+unsigned short roomrom_sprites_append_ground_shadows(unsigned short first)
+{
+    ground_shadow_actor_t actors[4];
+    unsigned char p, count = g_player_count;
+    /* Death owns a private spark/hidden-body sequence after HideAllSprites;
+     * it does not run another world sweep when that body disappears. */
+    if (!game_profile_is_remix() || F_ram_0012 == 0x11u) return first;
+    if (count > 4u) count = 4u;
+    for (p = 0u; p < count; ++p) {
+        short ground_y = PLAYER(p).y;
+        /* Vertical SMOOTH scroll projects the ground independently of
+         * native eight-pixel simulation steps, just like the body draw. */
+        if (p == 0u) ground_y = ow_scroll_display_link_y(ground_y);
+        /* Both side-walk poses put the boots off the16px cell center.
+         * Pose-pair mean centers: left8.75/right6.25 vs circle7.5.
+         * Fixed facing offsets avoid animation-dependent shadow wobble. */
+        actors[p].x = (short)(PLAYER(p).x +
+            (PLAYER(p).face == LINK_FACE_LEFT ? 1 :
+             PLAYER(p).face == LINK_FACE_RIGHT ? -1 : 0));
+        actors[p].y = (short)(link_draw_y(ground_y) + 12 + ROOMROM_PLAY_SPRITE_DY);
+        actors[p].body_slot = (unsigned char)(p ? ROOMROM_MP_LINK_SLOT(p) : ROOMROM_SPRITE_SLOT_LINK);
+    }
+    first=ground_shadow_append(first, ROOMROM_SPRITE_SLOT_LAST_H32, actors, count);
+    /* Approved tiny ALttP-inspired glints, never item/impact silhouettes.
+     * Body and blade must both be visible; optional tail follows gameplay. */
+    for(p=0u;p<count;++p) {
+        const FairyAction *a=fairy_action_player(p);
+        const unsigned char phase=fairy_action_charge_phase(a);
+        unsigned short slot=p?ROOMROM_MP_SWORD_SLOT(p):ROOMROM_SPRITE_SLOT_SWORD;
+        render_sprite_entry_t *blade=&g_render_sat_cache[slot];
+        ground_shadow_actor_t spark;
+        short sx=(short)((blade->x&511u)-128);
+        short sy=(short)((blade->y&511u)-128);
+        unsigned char i,frame,along;
+        signed char side;
+        if((blade->attribut&2047u)>=MASTER_SWORD_TILE &&
+           (blade->attribut&2047u)<MASTER_SWORD_TILE+MASTER_SWORD_TILE_COUNT) {
+            /* Undo set_master_sword's box offset so sparks run along the
+             * same blade line as tiers1-3 (24-wide boxes sit 4/8px left). */
+            sx=(short)(sx+(blade->size==RENDER_SPRITE_SIZE(3,3)?8:4));
+            sy=(short)(sy+(blade->size==RENDER_SPRITE_SIZE(3,2)?0:4));
+        }
+        if(!phase || sx<=-16 || sx>=256 || sy<40 || sy>=224)continue;
+        if(phase==2u && !((blade->attribut&2047u)>=MASTER_SWORD_TILE && (blade->attribut&2047u)<MASTER_SWORD_TILE+MASTER_SWORD_TILE_COUNT)) {
+            unsigned short tile=(unsigned short)((a->charge_clock%24u<12u?
+                CHARGE_BLADE_ALT_TILE:CHARGE_BLADE_TILE)+((blade->size&12u)?2u:0u));
+            blade->attribut=(unsigned short)((blade->attribut&0x9800u)|(RENDER_PAL2<<13)|tile);
+        }
+        spark.body_slot=actors[p].body_slot;
+        for(i=0u;i<4u && first<=ROOMROM_SPRITE_SLOT_LAST_H32;++i) {
+            if(!charge_glint_sample(a,i,&frame,&along,&side))continue;
+            if(a->dir==1u || a->dir==2u) {
+                spark.x=(short)(sx+(a->dir==1u?2+along:13-along)-3);
+                spark.y=(short)(sy+8+side-3);
+            } else {
+                spark.x=(short)(sx+side);
+                spark.y=(short)(sy+(a->dir==4u?2+along:13-along)-3);
+            }
+            first=world_decor_append(first,ROOMROM_SPRITE_SLOT_LAST_H32,&spark,1u,
+                RENDER_SPRITE_SIZE(1,1),
+                RENDER_TILE_ATTR_FULL(RENDER_PAL2,1,0,0,CHARGE_GLINT_TILE+frame));
+        }
+    }
+    return first;
 }
 
 /* T-131: NES draws Link as two 8x16 sprites (OAM 18/19). In the UW,
@@ -1044,9 +1143,37 @@ void roomrom_sprites_set_link_pos(short x, short y)
     roomrom_sprites_set_link_pose(x, y, LINK_FACE_DOWN, 0u);
 }
 
+/* NES source: Z_07:UpdateSwordOrRod. Drained C: existing sword renderers.
+ * Coverage: PARTIAL explicit Redux final tier. Stance: EXTEND. */
+static unsigned char master_sword_equipped(void)
+{ return (unsigned char)(game_profile_is_remix() && F_ram_0657_R == 4u); }
+static void set_master_sword(unsigned short slot,short x,short y,
+    unsigned char orientation,unsigned char hflip,unsigned char vflip)
+{
+    const unsigned short tile=orientation==2u?MASTER_SWORD_D_TILE:
+        orientation?MASTER_SWORD_H_TILE:MASTER_SWORD_TILE;
+    const unsigned char size=orientation==2u?RENDER_SPRITE_SIZE(3,3):
+        orientation?RENDER_SPRITE_SIZE(3,2):RENDER_SPRITE_SIZE(2,3);
+    /* Box centre equals the ordinary sword sprite's centre for every pose
+     * (art anchored by export_master_sword.py), so the caller's NES/Redux
+     * position and H/V flips apply unchanged: 8x16 vertical/diagonal and
+     * 16x16 horizontal tiers1-3 -> 16x24, 24x24 and 24x16 here. */
+    VDP_setSpriteFull(slot,(short)(x-(orientation==2u?8:4)),
+        (short)(y-(orientation==1u?0:4)),size,
+        RENDER_TILE_ATTR_FULL(RENDER_PAL2,0,vflip,hflip,tile),ROOMROM_SPRITE_NEXT(slot));
+}
+void roomrom_sprites_set_hud_sword(short x,short y,unsigned short attr)
+{
+    const unsigned short slot=ROOMROM_SPRITE_SLOT_HUD_B_ITEM_R;
+    if(x>=0 && master_sword_equipped()) {
+        set_master_sword(slot,x,y,0u,0u,0u);return;
+    }
+    VDP_setSpriteFull(slot,x,y,RENDER_SPRITE_SIZE(1,2),attr,ROOMROM_SPRITE_SLOT_HUD_PLAYER);
+}
 void roomrom_sprites_set_sword_vertical(short x, short y, unsigned char vflip,
                                         unsigned char sub_pal)
 {
+    if(master_sword_equipped()) { set_master_sword(s_sword_slot,x,y,0u,0u,vflip);return; }
     unsigned short slot = s_sword_slot;
     unsigned short tile = (unsigned short)(ROOMROM_ITEM_TILE_BASE_PAL(sub_pal)
                                            + ROOMROM_ITEM_TILE_SWORD_VERT);
@@ -1062,6 +1189,7 @@ void roomrom_sprites_set_sword_vertical(short x, short y, unsigned char vflip,
 void roomrom_sprites_set_sword_horizontal(short x, short y, unsigned char hflip,
                                           unsigned char sub_pal)
 {
+    if(master_sword_equipped()) { set_master_sword(s_sword_slot,x,y,1u,hflip,0u);return; }
     unsigned short slot = s_sword_slot;
     unsigned short tile = (unsigned short)(ROOMROM_ITEM_TILE_BASE_PAL(sub_pal)
                                            + ROOMROM_ITEM_TILE_SWORD_HORZ);
@@ -1081,6 +1209,10 @@ void roomrom_sprites_set_sword_horizontal(short x, short y, unsigned char hflip,
 void roomrom_sprites_set_sword_nes(short x, short y, unsigned char wide,
                                    unsigned short sat_attr)
 {
+    if(x>-32 && master_sword_equipped()) {
+        set_master_sword(ROOMROM_SPRITE_SLOT_SWORD,x,y,wide?1u:0u,
+            (unsigned char)((sat_attr>>11)&1u),(unsigned char)((sat_attr>>12)&1u));return;
+    }
     VDP_setSpriteFull(ROOMROM_SPRITE_SLOT_SWORD,
                       (signed short)x,
                       (signed short)y,
@@ -1093,6 +1225,10 @@ void roomrom_sprites_set_sword_nes(short x, short y, unsigned char wide,
 void roomrom_sprites_set_mp_sword(unsigned char player, short x, short y,
                                   unsigned char wide, unsigned short sat_attr)
 {
+    if(player>=1u && player<=3u && x>-32 && master_sword_equipped()) {
+        set_master_sword((unsigned short)(ROOMROM_SPRITE_SLOT_MP_SWORD2+player-1u),x,y,wide?1u:0u,
+            (unsigned char)((sat_attr>>11)&1u),(unsigned char)((sat_attr>>12)&1u));return;
+    }
     unsigned short slot;
     if (player < 1u || player > 3u) return;
     slot = (unsigned short)(ROOMROM_SPRITE_SLOT_MP_SWORD2 + player - 1u);
@@ -1143,6 +1279,7 @@ void roomrom_sprites_set_sword_diagonal(short x, short y,
                                         unsigned char vflip,
                                         unsigned char sub_pal)
 {
+    if(master_sword_equipped()) { set_master_sword(s_sword_slot,x,y,2u,hflip,vflip);return; }
     unsigned short tile = (unsigned short)(ROOMROM_ITEM_TILE_BASE_PAL(sub_pal)
                                            + ROOMROM_ITEM_TILE_SWORD_DIAG);
     VDP_setSpriteFull(s_sword_slot,

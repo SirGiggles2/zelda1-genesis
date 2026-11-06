@@ -36,6 +36,14 @@ static unsigned short op_words(const DMAOpInfo *op)
     return (unsigned short)((op->regLenL & 0xFFu) | ((op->regLenH & 0xFFu) << 8));
 }
 
+/* SGDK soft reset reinitializes the heap without clearing application BSS.
+ * Old arena pointers must be forgotten before the new heap wall allocates. */
+void frame_pipeline_boot_reset(void)
+{
+    s_ops=0;s_arena=0;s_op_count=0u;s_pending=0u;
+    frame_pipeline_ready=0u;frame_pipeline_presented=0u;frame_pipeline_commits=0u;
+}
+
 unsigned char frame_pipeline_init(void)
 {
     if (!s_ops) s_ops = (DMAOpInfo *)MEM_alloc(FP_MAX_OPS * sizeof(DMAOpInfo));

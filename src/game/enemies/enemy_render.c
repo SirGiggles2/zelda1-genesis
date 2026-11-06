@@ -17,6 +17,11 @@
  * enemy sprites pixel-rendered without this bridge.
  */
 
+#include "../room/mausoleum.h"
+#include "../room/mausoleum_boss.h"
+#include "../room/mausoleum_boss_art.h"
+#include "../room/mausoleum_reveal.h"
+#include "../room/mausoleum_reward_art.h"
 #include "enemy_render.h"
 #include "../hud/boss_overlay.h"                 /* T-261 bars + banner */
 #include "platform_abi.h"
@@ -31,11 +36,14 @@
 #include "world/render/green_rupee.h"     /* T-317 green world rupee tile */
 #include "items/arrow_diag_chr.h"         /* T-260 diagonal arrow */
 #include "items/combo_ram.h"              /* T-260 burst sprites */
+#include "items/combo_art.h"
 #include "enemy_loop.h"   /* ENEMY_LOOP_SLOT_FIRST/LAST */
 #include "enemy_state.h"  /* ENEMY_X, ENEMY_Y, ENEMY_ALIVE_FLAG, ENEMY_THROWER_SLOT */
 #include "../../state/game_profile.h"
 #include "../options/options_consumer.h"  /* T-398 SPRITES option */
 #include "../../../engine/src/vram_layout.h"  /* canonical ROOMROM_SPR_TILE_BASE */
+#include "../world/render/resident_art_map.h"
+#include "../../state/item_state.h"
 #include "../../../engine/src/atlas/level_chr_swap.h"  /* sub-pal 3 cache flush key */
 
 /* NES RAM cells — see reference/aldonunez/Variables.inc. */
@@ -490,6 +498,10 @@ void enemy_render_weapon_add_item(unsigned char slot, unsigned char tile,
 {
     weapon_add(slot, tile, (unsigned char)(attrs | ITEM_ATTR_MARKER), x, y);
 }
+
+void enemy_render_weapon_add_scaled(unsigned char slot,unsigned char tile,
+ unsigned char attrs,unsigned char x,unsigned char y)
+{ weapon_add(slot,tile,(unsigned char)(attrs|COMBO_SCALED_MARKER),x,y); }
 
 void enemy_render_weapon_add_obj(unsigned char slot, unsigned char tile,
                                  unsigned char attrs, unsigned char x,
@@ -1058,6 +1070,10 @@ static inline unsigned short sp3_pair(unsigned short src)
 static inline unsigned short translate_tile(unsigned char nes_tile,
                                             unsigned char nes_attrs)
 {
+    if((nes_attrs&COMBO_SCALED_MARKER)==COMBO_SCALED_MARKER)
+        return (unsigned short)(ROOMROM_COMBO_SCALED_TILE_BASE+nes_tile);
+    if((nes_attrs&ITEM_ATTR_MARKER)&&nes_tile==COMBO_DIAGONAL_NES_TILE)
+        return ROOMROM_COMBO_DIAGONAL_TILE_BASE;
     /* Meta-cloud marker: nes_attrs bit 4 (unused in real NES OAM) flags
      * tile field as direct Genesis VRAM offset from ENEMY_RENDER_META_VRAM_TILE.
      * publish_meta uses this for sub-pal 1 biased cloud tiles. */
@@ -1407,6 +1423,278 @@ unsigned short enemy_render_item_sat(unsigned char nes_tile, unsigned char nes_a
 /* In boss rooms, NES fireball OAM precedes the later boss body/neck OAM
  * (Gleeok: shot slot 28, neck slots 29..55).  Keep that order in the
  * Genesis SAT so the boss cannot cover its own projectile. */
+/* The normal boss bank is exclusive to this cave encounter. The emblem
+ * occupies only51 of its64 PAL3 tiles: its last eight hold shared thrown art.
+ * Family replacements never need more than64 tiles or four32px SAT entries.
+ * ROM-backed queues keep pose tiles and SAT publication on the same VBlank. */
+#define MB_THROW_TILE (ROOMROM_BOSS_SUBPAL3_TILE_BASE + 56u)
+#define MB_BURST_TILE (ROOMROM_BOSS_SUBPAL3_TILE_BASE + 55u)
+/* Small gold chips; the transparent perimeter never becomes a flashing box. */
+static const unsigned short mb_burst_chip[16] = {
+    0x0000,0x0000, 0x0005,0x5000, 0x0055,0x5500, 0x0555,0x5550,
+    0x0555,0x5550, 0x0055,0x5500, 0x0005,0x5000, 0x0000,0x0000
+};
+_Static_assert(MB_ART_MAX_LIVE_TILES <= ROOMROM_BOSS_TILE_COUNT, "boss family VRAM budget");
+static unsigned short emit_mausoleum_actor(unsigned short sat, unsigned int slot,
+                                           unsigned short *family_tile,
+                                           unsigned char *thrown_loaded)
+{
+    const unsigned char role = mausoleum_boss_role(slot);
+    const unsigned char scale = mausoleum_boss_scale(slot);
+    const unsigned char size = scale == 4u ? MB_SIZE_BIG : scale == 2u ? MB_SIZE_CHILD : MB_SIZE_NORMAL;
+    const unsigned char state = mausoleum_boss_pose(slot);
+    unsigned char pose = state == MB_WINDUP ? MB_POSE_WINDUP :
+        state == MB_HOLD ? MB_POSE_HOLD : state == MB_RELEASE ? MB_POSE_RELEASE :
+        state == MB_RECOVER ? MB_POSE_RECOVER : state == MB_BRACE ? MB_POSE_BRACE :
+        (state == MB_COMPRESS || state == MB_BURST) ? MB_POSE_COMPRESS : MB_POSE_IDLE;
+    const unsigned char thrown = role >= MB_AIR;
+    const unsigned char hit_timer = ENEMY_RENDER_INV_TIMER(slot);
+    /* Match the ordinary pair writer's timer-based flash and palette routing. */
+    const unsigned short palette = hit_timer
+        ? (unsigned short)(roomrom_spr_subpal_to_pal(hit_timer & 3u) << 13)
+        : 0x6000u;
+    unsigned short tile = thrown ? MB_THROW_TILE : *family_tile;
+    const unsigned char blocks = mb_pose_block_count[size];
+    const short x = (short)ENEMY_X(slot) + 8 - 8 * scale;
+    const short y = (short)ENEMY_Y(slot) + 16 - 16 * scale + ROOMROM_PLAY_SPRITE_DY;
+    if (state == MB_WALK && (ENEMY_DRAW_FRAME(slot) & 2u)) pose = MB_POSE_WALK;
+    if (thrown) pose = role == MB_DORMANT ? MB_POSE_IDLE : ((F_ram_0015_R & 8u) ? MB_POSE_WALK : MB_POSE_IDLE);
+    if (thrown && !(*thrown_loaded & 1u)) {
+        for (unsigned char f = 0u; f < 2u; ++f) {
+            const unsigned char *src = mb_thrown_art[f];
+            if (!render_vram_queue_words((unsigned short)((MB_THROW_TILE + 4u * f) * 32u),
+                (const unsigned short *)(const void *)src, 64u)) return sat;
+        }
+        *thrown_loaded |= 1u;
+    }
+    if (thrown && pose == MB_POSE_WALK) tile += 4u;
+    if (!thrown) {
+        for (unsigned char b = 0u; b < blocks; ++b) {
+            const unsigned short dst = (unsigned short)(tile + 16u * b);
+            const unsigned char *src = mb_art + (unsigned short)mb_pose_blocks[size][pose][b] * MB_ART_BLOCK_BYTES;
+            if (!render_vram_queue_words((unsigned short)(dst * 32u),
+                (const unsigned short *)(const void *)src, size == MB_SIZE_NORMAL ? 64u : 256u)) return sat;
+        }
+    }
+    if (!thrown) *family_tile = (unsigned short)(tile + mb_pose_tile_count[size]);
+    for (unsigned char b = 0u; b < blocks && sat <= ENEMY_RENDER_SLOT_LAST; ++b) {
+        render_set_sprite_inline(sat, (short)(x + (b & 1u) * 32u), (short)(y + (b >> 1) * 32u),
+            size == MB_SIZE_NORMAL ? RENDER_SPRITE_SIZE(2,2) : RENDER_SPRITE_SIZE(4,4),
+            (unsigned short)(0x8000u | palette | (tile + 16u * b)),
+            (unsigned char)(sat < ENEMY_RENDER_SLOT_LAST ? sat + 1u : 0u));
+        ++sat;
+    }
+    if (state == MB_BURST) {
+        const short radius = (short)(8u + 2u * mausoleum_boss_pose_tick(slot));
+        const short cx = (short)ENEMY_X(slot) + 4;
+        const short cy = (short)ENEMY_Y(slot) + 12 - 8 * scale + ROOMROM_PLAY_SPRITE_DY;
+        if (!(*thrown_loaded & 2u)) {
+            if (!render_vram_queue_words((unsigned short)(MB_BURST_TILE * 32u), mb_burst_chip, 16u)) return sat;
+            *thrown_loaded |= 2u;
+        }
+        for (unsigned char i = 0u; i < 4u && sat <= ENEMY_RENDER_SLOT_LAST; ++i) {
+            const short px = (short)(cx + (i == 0u ? -radius : i == 1u ? radius : 0));
+            const short py = (short)(cy + (i == 2u ? -radius : i == 3u ? radius : 0));
+            render_set_sprite_inline(sat, px, py, RENDER_SPRITE_SIZE(1,1),
+                (unsigned short)(0xE000u | MB_BURST_TILE),
+                (unsigned char)(sat < ENEMY_RENDER_SLOT_LAST ? sat + 1u : 0u));
+            ++sat;
+        }
+    }
+    return sat;
+}
+
+static unsigned char mausoleum_master_lift(void)
+{
+    return mausoleum_boss_reward_phase() == MBR_TAKEN &&
+        ITEM_PICKUP_ID == 3u && ITEM_FREEZE_FLAG != 0u;
+}
+
+/* Reveal-light sprite cells (mausoleum_reward_art.h, PAL3): the emblem/thrown
+ * bank is idle once the floor has opened, so the light borrows its first
+ * 22 tiles. Pillar segment 0..7 (4x2), flares 8..15 (2x2 large/small),
+ * then V/H/D streaks, twinkle, sparkle, mote. Re-queued from ROM each drawn
+ * frame like the boss poses, so a cave re-entry upload cannot leave stale art. */
+#define MR_BEAM_TILE    (ROOMROM_BOSS_SUBPAL3_TILE_BASE + 0u)
+#define MR_FLARE_TILE   (ROOMROM_BOSS_SUBPAL3_TILE_BASE + 8u)
+#define MR_FLARE_S_TILE (ROOMROM_BOSS_SUBPAL3_TILE_BASE + 12u)
+#define MR_STREAK_TILE  (ROOMROM_BOSS_SUBPAL3_TILE_BASE + 16u)
+#define MR_TWINKLE_TILE (ROOMROM_BOSS_SUBPAL3_TILE_BASE + 19u)
+#define MR_SPARKLE_TILE (ROOMROM_BOSS_SUBPAL3_TILE_BASE + 20u)
+#define MR_MOTE_TILE    (ROOMROM_BOSS_SUBPAL3_TILE_BASE + 21u)
+_Static_assert(sizeof mausoleum_light_cells[0] == 14u * 32u, "reveal cell tiles");
+_Static_assert(MR_MOTE_TILE < MB_BURST_TILE, "reveal cells below burst/thrown art");
+#define MR_PAL3 0xE000u
+#define MR_HFLIP 0x0800u
+#define MR_VFLIP 0x1000u
+
+static unsigned short mr_put(unsigned short sat, short x, short y, unsigned char size,
+                             unsigned short attr)
+{
+    if (sat > ENEMY_RENDER_SLOT_LAST) return sat;
+    render_set_sprite_inline(sat, x, (short)(y + ROOMROM_PLAY_SPRITE_DY), size, attr,
+        (unsigned char)(sat < ENEMY_RENDER_SLOT_LAST ? sat + 1u : 0u));
+    return (unsigned short)(sat + 1u);
+}
+
+/* 8 compass rays: streak cell + flips so the white head leads outward. */
+static const signed char mr_dir_x[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+static const signed char mr_dir_y[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+static const unsigned short mr_ray_attr[8] = {
+    MR_STREAK_TILE + 0u, MR_STREAK_TILE + 2u + MR_HFLIP, MR_STREAK_TILE + 1u + MR_HFLIP,
+    MR_STREAK_TILE + 2u + MR_HFLIP + MR_VFLIP, MR_STREAK_TILE + 0u + MR_VFLIP,
+    MR_STREAK_TILE + 2u + MR_VFLIP, MR_STREAK_TILE + 1u, MR_STREAK_TILE + 2u
+};
+
+/* NES source: none (Remix-only reveal). Drained C: emit_mausoleum_actor
+ * queue/SAT pattern. Coverage: MBR_LIGHT timeline in mausoleum_reveal.h.
+ * Stance: EXTEND. SAT order = draw priority: sword, sparks, then pillar.
+ * Worst case 1+1+1+1+16+6+6 = 32 (trailing rays drop while a ring
+ * uses 8, and in 3-4P); the enemy range holds 35. */
+static unsigned short emit_mausoleum_light(unsigned short sat)
+{
+    const unsigned short tick = mausoleum_boss_reveal_tick();
+    const unsigned char height = mb_reveal_beam_height(tick);
+    const unsigned char width = mb_reveal_beam_width(tick);
+    const unsigned char ring = mb_reveal_ring(tick);
+    const short sword_y = mb_reveal_sword_y(tick);
+    const short cx = MB_REVEAL_CX, cy = MB_REVEAL_CY;
+    /* 3-4 player parties already spend most of the frame on party actors:
+     * keep their light to 8 rays + 3 motes so updates stay at full rate. */
+    const unsigned char long_rays = g_player_count <= 2u;
+    const unsigned char motes = long_rays ? 6u : 3u;
+    /* DMA budget: static cells on entry and every 16 ticks (self-heals any
+     * foreign upload); pillar art only around 4-tick boundaries, which is
+     * where its width (24+16k, 700+20k) and its flow step (tick >> 2)
+     * change. Two-value windows: the light advances 1..2 per update. */
+    if ((tick < 4u || (tick & 15u) <= 1u) &&
+        !render_vram_queue_words((unsigned short)(MR_FLARE_TILE * 32u),
+            (const unsigned short *)(const void *)mausoleum_light_cells[0],
+            (unsigned short)(sizeof mausoleum_light_cells[0] / 2u))) return sat;
+    if ((tick & 3u) <= 1u && !render_vram_queue_words((unsigned short)(MR_BEAM_TILE * 32u),
+            (const unsigned short *)(const void *)mausoleum_light_beam[width * 4u + ((tick >> 2) & 3u)],
+            128u)) return sat;
+    if (sword_y >= 0)
+        sat = mr_put(sat, MB_PEDESTAL_SWORD_X, sword_y, RENDER_SPRITE_SIZE(2,3),
+                     (unsigned short)(0xC000u | MR_VFLIP | MASTER_SWORD_TILE));
+    /* Triplet pickup: three pops climbing the hilt. */
+    if (tick >= MB_REVEAL_TRIPLET && tick < MB_REVEAL_TRIPLET + 33u) {
+        const unsigned char pop = (unsigned char)((tick - MB_REVEAL_TRIPLET) / 11u);
+        sat = mr_put(sat, (short)(cx - 4 + (pop == 1u ? 6 : pop == 2u ? -6 : 0)),
+                     (short)(MB_PEDESTAL_SWORD_Y + 10 - 4 * pop), RENDER_SPRITE_SIZE(1,1),
+                     (unsigned short)(MR_PAL3 | ((tick & 4u) ? MR_SPARKLE_TILE : MR_TWINKLE_TILE)));
+    }
+    /* Expanding ring of sparkles on the impact and final hits. */
+    if (ring) {
+        for (unsigned char i = 0u; i < 8u; ++i) {
+            const short r = (short)((i & 1u) ? (ring * 181) >> 8 : ring);
+            sat = mr_put(sat, (short)(cx - 4 + mr_dir_x[i] * r),
+                         (short)(cy - 4 + mr_dir_y[i] * r), RENDER_SPRITE_SIZE(1,1),
+                         (unsigned short)(MR_PAL3 | ((ring & 4u) ? MR_SPARKLE_TILE : MR_TWINKLE_TILE)));
+        }
+    }
+    /* Pillar head flare while rising; base flare at the slot throughout. */
+    if (tick < MB_REVEAL_FULL && height)
+        sat = mr_put(sat, cx - 8, (short)(cy - height - 8), RENDER_SPRITE_SIZE(2,2),
+                     (unsigned short)(MR_PAL3 | ((tick & 4u) ? MR_FLARE_TILE : MR_FLARE_S_TILE)));
+    if (tick < MB_REVEAL_COLLAPSED + 16u && (tick >= 12u || (tick & 2u)))
+        sat = mr_put(sat, cx - 8, cy - 8, RENDER_SPRITE_SIZE(2,2),
+                     (unsigned short)(MR_PAL3 | ((tick < 24u || ((tick >> 3) & 1u)) ?
+                                                 MR_FLARE_S_TILE : MR_FLARE_TILE)));
+    /* Rays stream out of the slot once the pillar stands. */
+    if (tick >= 72u && tick < MB_REVEAL_COLLAPSED) {
+        for (unsigned char i = 0u; i < 8u; ++i) {
+            const short travel = (short)(((tick - 72u) * 2u + i * 23u) % 64u);
+            const short r = (short)(12 + ((i & 1u) ? (travel * 181) >> 8 : travel));
+            sat = mr_put(sat, (short)(cx - 4 + mr_dir_x[i] * r),
+                         (short)(cy - 4 + mr_dir_y[i] * r), RENDER_SPRITE_SIZE(1,1),
+                         (unsigned short)(MR_PAL3 | mr_ray_attr[i]));
+            /* Second streak trails the head: one long ray. Skipped while a
+             * sparkle ring needs the SAT entries. */
+            if (long_rays && !ring && travel >= 6) {
+                const short t = (short)(r - ((i & 1u) ? 5 : 7));
+                sat = mr_put(sat, (short)(cx - 4 + mr_dir_x[i] * t),
+                             (short)(cy - 4 + mr_dir_y[i] * t), RENDER_SPRITE_SIZE(1,1),
+                             (unsigned short)(MR_PAL3 | mr_ray_attr[i]));
+            }
+        }
+    }
+    /* Motes drift up inside the pillar with a small sway (64px cycle,
+     * shown while inside the pillar; no divides on the 68000 frame path). */
+    for (unsigned char j = 0u; j < motes && height >= 16u; ++j) {
+        static const signed char sway[8] = {-6, -3, 0, 3, 6, 3, 0, -3};
+        const unsigned char rise = (unsigned char)((tick + j * 21u) & 63u);
+        if (rise >= height) continue;
+        sat = mr_put(sat, (short)(cx - 4 + sway[((rise >> 3) + j) & 7u]), (short)(cy - 8 - rise),
+                     RENDER_SPRITE_SIZE(1,1),
+                     (unsigned short)(MR_PAL3 | (((rise >> 2) & 3u) ? MR_MOTE_TILE : MR_TWINKLE_TILE)));
+    }
+    /* Pillar: 32x16 segments stacked up from the slot. */
+    for (unsigned char k = 0u; k * 16u < height; ++k)
+        sat = mr_put(sat, cx - 16, (short)(cy + 2 - 16 * (k + 1)), RENDER_SPRITE_SIZE(4,2),
+                     (unsigned short)(MR_PAL3 | MR_BEAM_TILE));
+    return sat;
+}
+
+/* Resting pedestal glint: every 128 frames a sparkle runs down the blade. */
+static unsigned short emit_mausoleum_glint(unsigned short sat)
+{
+    const unsigned char t = (unsigned char)(F_ram_0015_R & 127u);
+    if (t >= 24u) return sat;
+    /* Twinkle + sparkle cells only (cells 11..12 of the light set). */
+    if (!render_vram_queue_words((unsigned short)(MR_TWINKLE_TILE * 32u),
+            (const unsigned short *)(const void *)(mausoleum_light_cells[0] + 11u * 32u), 32u))
+        return sat;
+    return mr_put(sat, MB_REVEAL_CX - 4, (short)(MB_PEDESTAL_SWORD_Y + 8 + t / 2),
+                  RENDER_SPRITE_SIZE(1,1),
+                  (unsigned short)(MR_PAL3 | (((t >> 2) & 1u) ? MR_SPARKLE_TILE : MR_TWINKLE_TILE)));
+}
+
+/* NES source: native item lift/Armos burst. Drained C: emit_mausoleum_actor.
+ * Coverage: custom victory presentation. Stance: EXTEND the bounded SAT owner. */
+static unsigned short emit_mausoleum_reward(unsigned short sat)
+{
+    const unsigned char phase = mausoleum_boss_reward_phase();
+    if (phase == MBR_LIGHT) return emit_mausoleum_light(sat);
+    if (phase == MBR_EXPLODE) {
+        const short radius = (short)(4u + 2u * (24u - mausoleum_boss_reward_timer()));
+        const short cx = mausoleum_boss_reward_x() + 4;
+        const short cy = mausoleum_boss_reward_y() + 4 + ROOMROM_PLAY_SPRITE_DY;
+        if (!render_vram_queue_words(MB_BURST_TILE * 32u, mb_burst_chip, 16u)) return sat;
+        for (unsigned char i = 0u; i < 8u && sat <= ENEMY_RENDER_SLOT_LAST; ++i) {
+            const short dx = i == 0u || i == 4u || i == 6u ? -radius :
+                i == 1u || i == 5u || i == 7u ? radius : 0;
+            const short dy = i == 2u || i == 4u || i == 5u ? -radius :
+                i == 3u || i == 6u || i == 7u ? radius : 0;
+            render_set_sprite_inline(sat, cx + dx, cy + dy,
+                RENDER_SPRITE_SIZE(1,1), 0xE000u | MB_BURST_TILE,
+                sat < ENEMY_RENDER_SLOT_LAST ? sat + 1u : 0u);
+            ++sat;
+        }
+    }
+    if (phase == MBR_READY && mausoleum_boss_sword_visible())
+        sat = emit_mausoleum_glint(sat);
+    if (sat <= ENEMY_RENDER_SLOT_LAST &&
+        (mausoleum_boss_sword_visible() || mausoleum_master_lift())) {
+        /* User art is blade-up (held/lift pose, like a normal item get). In
+         * the pedestal the whole 2x3 sprite is VDP V-flipped (hardware also
+         * reverses the cell rows): hilt up, blade tip on the plinth slot. */
+        unsigned short flip = MR_VFLIP;
+        short x = MB_PEDESTAL_SWORD_X, y = MB_PEDESTAL_SWORD_Y;
+        if (phase == MBR_PULL) y -= (short)(24u - mausoleum_boss_reward_timer()) / 2;
+        if (mausoleum_master_lift()) {
+            unsigned char owner = mausoleum_boss_reward_owner();
+            if (owner >= g_player_count) owner = 0u;
+            x = PLAYER(owner).x;
+            y = PLAYER(owner).y - 24;
+            flip = 0u;
+        }
+        sat = mr_put(sat, x, y, RENDER_SPRITE_SIZE(2,3),
+                     (unsigned short)(0xC000u | flip | MASTER_SWORD_TILE));
+    }
+    return sat;
+}
+
 #define NATIVE_PASS_ALL             0u
 #define NATIVE_PASS_FIREBALLS       1u
 #define NATIVE_PASS_OTHER           2u
@@ -1415,10 +1703,18 @@ static unsigned short emit_native_entries(unsigned short sat_slot, unsigned char
                                         unsigned char *captured_hand_sat)
 {
     unsigned short slot;
+    unsigned short family_tile = ROOMROM_BOSS_TILE_BASE;
+    unsigned char thrown_loaded = 0u;
+    if (pass != NATIVE_PASS_FIREBALLS) sat_slot = emit_mausoleum_reward(sat_slot);
     xlat_refresh();
     for (slot = ENEMY_LOOP_SLOT_FIRST; slot <= ENEMY_LOOP_SLOT_LAST; ++slot) {
         unsigned char n = g_enemy_render_count[slot];
         unsigned char ei;
+        if (mausoleum_boss_role(slot) && ENEMY_TYPE(slot) == 0x1Eu && !ENEMY_METASTATE(slot)) {
+            if (pass != NATIVE_PASS_FIREBALLS)
+                sat_slot = emit_mausoleum_actor(sat_slot, slot, &family_tile, &thrown_loaded);
+            continue;
+        }
         /* Entries are this frame's draw submissions (reset with OAM).
          * A producer may clear its type and still draw its final form:
          * NES Digdogger @MakeChildren does exactly that. */
@@ -1457,6 +1753,8 @@ static unsigned short emit_native_entries(unsigned short sat_slot, unsigned char
                 }
             }
             unsigned short sat_attrs = xlat_sat(e->tile, render_attrs);
+            if (mausoleum_guard(slot) && !(e->attrs & (META_ATTR_MARKER | ITEM_ATTR_MARKER)))
+                sat_attrs=mausoleum_guard_word(e->tile,sat_attrs);
             /* Phase E: each cache entry = one NES OAM (8x16). Render
              * as Genesis SIZE(1,2) for exact 1:1 mapping. Per-tile
              * h_flip preserved because each entry's attrs byte was
@@ -1480,6 +1778,7 @@ static unsigned short emit_native_entries(unsigned short sat_slot, unsigned char
     {
         unsigned char wi, ei;
         for (wi = 0u; wi < ENEMY_RENDER_WEAPON_SLOTS; ++wi) {
+            if (wi == 3u && mausoleum_master_lift()) continue;
             for (ei = 0u; ei < s_weapon_count[wi]; ++ei) {
                 if (sat_slot > ENEMY_RENDER_SLOT_LAST) break;
                 enemy_render_entry_t *e = &s_weapon_entries[wi][ei];
@@ -1491,9 +1790,10 @@ static unsigned short emit_native_entries(unsigned short sat_slot, unsigned char
                 unsigned char link = (sat_slot < ENEMY_RENDER_SLOT_LAST)
                                          ? (unsigned char)(sat_slot + 1u) : 0u;
                 render_set_sprite_inline((unsigned short)sat_slot,
-                                         (signed short)e->x,
+                                         combo_art_render_x(e->x,e->attrs),
                                          (signed short)(e->y + ROOMROM_PLAY_SPRITE_DY),
-                                         RENDER_SPRITE_SIZE(1, 2), sat_attrs, link);
+                                         (e->attrs&COMBO_SCALED_MARKER)==COMBO_SCALED_MARKER?
+                                         RENDER_SPRITE_SIZE(2,4):RENDER_SPRITE_SIZE(1,2), sat_attrs, link);
                 ++sat_slot;
             }
         }
@@ -1577,11 +1877,19 @@ typedef unsigned short __attribute__((may_alias)) SatWord;
 static unsigned short emit_native_entries_all(unsigned short sat_slot,
                                               unsigned char *captured_hand_sat)
 {
+    sat_slot = emit_mausoleum_reward(sat_slot);
     render_sprite_entry_t *sat = &g_render_sat_cache[sat_slot];
     unsigned short slot;
+    unsigned short family_tile = ROOMROM_BOSS_TILE_BASE;
+    unsigned char thrown_loaded = 0u;
     xlat_refresh();
     for (slot = ENEMY_LOOP_SLOT_FIRST; slot <= ENEMY_LOOP_SLOT_LAST; ++slot) {
         const unsigned char n = g_enemy_render_count[slot];
+        if (mausoleum_boss_role(slot) && ENEMY_TYPE(slot) == 0x1Eu && !ENEMY_METASTATE(slot)) {
+            sat_slot = emit_mausoleum_actor(sat_slot, slot, &family_tile, &thrown_loaded);
+            sat = &g_render_sat_cache[sat_slot];
+            continue;
+        }
         const enemy_render_entry_t *e;
         unsigned char ei, inv_timer, capture_hand;
         if (n == 0u) continue;
@@ -1658,6 +1966,7 @@ static unsigned short emit_native_entries_all(unsigned short sat_slot,
     {
         unsigned char wi;
         for (wi = 0u; wi < ENEMY_RENDER_WEAPON_SLOTS; ++wi) {
+            if (wi == 3u && mausoleum_master_lift()) continue;
             const enemy_render_entry_t *e = &s_weapon_entries[wi][0];
             const enemy_render_entry_t *const end = e + s_weapon_count[wi];
             for (; e != end; ++e) {
@@ -1667,10 +1976,11 @@ static unsigned short emit_native_entries_all(unsigned short sat_slot,
                 word = xlat_sat_fast(e->tile, e->attrs);
                 if (word == 0u) word = xlat_sat_slow(e->tile, e->attrs);
                 sat->y = (signed short)(e->y + ROOMROM_PLAY_SPRITE_DY + 0x80);
-                sat->size = (unsigned char)RENDER_SPRITE_SIZE(1, 2);
+                sat->size = (unsigned char)((e->attrs&COMBO_SCALED_MARKER)==COMBO_SCALED_MARKER?
+                    RENDER_SPRITE_SIZE(2,4):RENDER_SPRITE_SIZE(1,2));
                 sat->link = (sat_slot < ENEMY_RENDER_SLOT_LAST) ? (unsigned char)(sat_slot + 1u) : 0u;
                 sat->attribut = word;
-                sat->x = (signed short)(e->x + 0x80);
+                sat->x = (signed short)(combo_art_render_x(e->x,e->attrs) + 0x80);
                 ++sat;
                 ++sat_slot;
             }
@@ -1834,6 +2144,8 @@ void enemy_render_sweep_oam_to_sat(void)
         g_mp_sprite_overflow_mode = options_consumer_get_sprite_overflow();
         mp_sprite_limit_lines(g_player_count, F_ram_0015_R, 0u);
     }
+    g_enemy_render_last_sat_slot = (unsigned char)
+        roomrom_sprites_append_ground_shadows(g_enemy_render_last_sat_slot);
     inventory_ring_capture(0u);
 }
 
@@ -1955,6 +2267,8 @@ void enemy_render_native_sweep(void)
         g_mp_sprite_overflow_mode = options_consumer_get_sprite_overflow();
         mp_sprite_limit_lines(g_player_count, F_ram_0015_R, captured_hand_sat);
     }
+    g_enemy_render_last_sat_slot = (unsigned char)
+        roomrom_sprites_append_ground_shadows(g_enemy_render_last_sat_slot);
     inventory_ring_capture(captured_hand_sat);
 
     /* Clear per-slot entry counts for next frame; entries arrays stay

@@ -27,4 +27,36 @@
 _Static_assert(GR_COMBO_OFF >= GR_MAP_SCRATCH_OFF + GR_MAP_SCRATCH_SIZE, "combo above map scratch");
 _Static_assert(GR_COMBO_OFF + GR_COMBO_SIZE <= GR_OFF + GR_RESERVED - 4u, "combo below end canary");
 
+/* T-265 physical gate: diagnostics must not alias a linker-allocated scene
+ * buffer. This previously unused native tail is independent of map/combo
+ * lifetimes and is cleared by the existing native-block boot initializer. */
+#define GR_DEBUG_OFF        0x1D00u
+#define GR_DEBUG_SIZE       0x0890u
+_Static_assert(GR_DEBUG_OFF >= GR_COMBO_OFF + GR_COMBO_SIZE, "debug above combo state");
+_Static_assert(GR_DEBUG_OFF + GR_DEBUG_SIZE <= GR_OFF + GR_RESERVED - 4u, "debug below native end canary");
+
+/* T315 boss owns the former unused diagnostic reservation tail. The generated
+ * native_debug_layout.h asserts all2184 diagnostic bytes fit below this. */
+#define GR_MAUSOLEUM_BOSS_OFF  0x2590u
+#define GR_MAUSOLEUM_BOSS_SIZE 0x0250u
+_Static_assert(GR_MAUSOLEUM_BOSS_OFF >= GR_DEBUG_OFF + GR_DEBUG_SIZE, "boss above diagnostics");
+
+/* T-265 Gauntlet mode flags (active, release pending, merchant arm, File
+ * Select request). The run itself lives in the scene workspace; these bytes
+ * must exist while no workspace is owned. Taken from the boss reservation's
+ * unused tail (BossState is asserted to fit the reduced size). */
+#define GR_GAUNTLET_OFF  0x27E0u
+#define GR_GAUNTLET_SIZE 0x10u
+_Static_assert(GR_MAUSOLEUM_BOSS_OFF + GR_MAUSOLEUM_BOSS_SIZE <= GR_GAUNTLET_OFF, "boss below gauntlet flags");
+_Static_assert(GR_GAUNTLET_OFF + GR_GAUNTLET_SIZE <= 0x27F0u, "gauntlet flags below outdoor scene");
+
+/* T315 outdoor guard identity and motion live in the unused native tail.
+ * This record has its own room lifetime and is separate from debug bytes. */
+#define GR_MAUSOLEUM_OFF  0x27F0u
+#define GR_MAUSOLEUM_SIZE 12u
+_Static_assert(GR_MAUSOLEUM_OFF >= GR_DEBUG_OFF + GR_DEBUG_SIZE,
+               "mausoleum above debug records");
+_Static_assert(GR_MAUSOLEUM_OFF + GR_MAUSOLEUM_SIZE <= GR_OFF + GR_RESERVED - 4u,
+               "mausoleum below native end canary");
+
 #endif

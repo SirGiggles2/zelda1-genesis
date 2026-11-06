@@ -36,11 +36,14 @@
 
 #include "cave_entrance.h"
 #include "../world/ow_meta.h"
+#include "../room/mausoleum.h"
 #include "platform_abi.h"
 
 cave_id_t cave_entrance_check(unsigned char tile, unsigned char room_id)
 {
     unsigned char selector;
+
+    if (mausoleum_stairs(room_id, tile)) return CAVE_ID_MAUSOLEUM;
 
     /* Z_05.asm:7320-7327 — tile range filter. */
     if (tile != 0x24u && tile != 0x88u &&

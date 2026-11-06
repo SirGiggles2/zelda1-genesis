@@ -44,6 +44,8 @@ void roomrom_uw_room_render_fill_one_col(unsigned char room_id,
 void roomrom_uw_room_render_prepare(unsigned char room_id, unsigned short *buf,
                                     unsigned char max_cols);
 void roomrom_uw_room_render_prepare_drop(void);
+void roomrom_uw_room_render_invalidate(void);
+void roomrom_uw_room_render_set_face_room(unsigned char room);
 /* T-172: fill the whole room from a complete, valid precompute (plane
  * metatile columns dst_col0..+15); 0 = not available, fill per column. */
 unsigned char roomrom_uw_room_render_fill_room_prepared(unsigned char room_id,
@@ -112,7 +114,8 @@ void roomrom_uw_room_render_set_target_plane(unsigned char plane);
  *   off 2: cols=32
  *   off 3: rows=22
  *   off 4..707: column-major cache[col*22 + row], 1=walkable, 0=blocked. */
-#define ROOMROM_DEBUG_UW_WALKABLE_BASE  0x00FF7800UL
+#include "../../state/native_debug_layout.h"
+#define ROOMROM_DEBUG_UW_WALKABLE_BASE  NDBG_ADDRESS(0x00FF7800UL,NDBG_UW_WALKABLE_OFF)
 #define ROOMROM_DEBUG_UW_WALKABLE_BYTES 708u
 
 void roomrom_uw_room_render_publish_walkable(void);

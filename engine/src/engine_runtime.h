@@ -136,10 +136,11 @@ unsigned char roomrom_debug_warp_unsupported_count(void);
  *   114  2     level_chr_swap_request_count (u16, BE)
  *   116  4     level_chr_swap_total_bytes_dma (u32, BE)
  */
-#define ROOMROM_DEBUG_STATE_MIRROR_BASE  0x00FF7200UL
+#include "../../src/state/native_debug_layout.h"
+#define ROOMROM_DEBUG_STATE_MIRROR_BASE  NDBG_ADDRESS(0x00FF7200UL,NDBG_STATE_OFF)
 #define ROOMROM_DEBUG_STATE_MIRROR_BYTES 120u
 
-#define ROOMROM_DEBUG_PROBE_CONTROL_BASE 0x00FF73F8UL
+#define ROOMROM_DEBUG_PROBE_CONTROL_BASE NDBG_ADDRESS(0x00FF73F8UL,NDBG_CONTROL_OFF)
 #define ROOMROM_DEBUG_PROBE_ARM0         0x52u  /* 'R' */
 #define ROOMROM_DEBUG_PROBE_ARM1         0x50u  /* 'P' */
 #define ROOMROM_DEBUG_PROBE_FLAGS_OFF    2u
@@ -158,7 +159,7 @@ void roomrom_debug_publish_state_mirror(void);
 /* Task 5.5: persistence-table dump block at $FF76D0 (256 B, one byte
  * per UW room id; value = DOOR_BIT_* mask of opened doors).
  * Published once per tick alongside the state mirror. */
-#define ROOMROM_DEBUG_UW_PERSIST_BASE  0x00FF76D0UL
+#define ROOMROM_DEBUG_UW_PERSIST_BASE  NDBG_ADDRESS(0x00FF76D0UL,NDBG_UW_DOORS_OFF)
 #define ROOMROM_DEBUG_UW_PERSIST_BYTES 256u
 
 void roomrom_debug_publish_uw_persist(void);

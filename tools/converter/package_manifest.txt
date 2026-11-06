@@ -135,6 +135,8 @@ src/game/core/core_dispatch.c
 src/game/core/core_dispatch.h
 src/game/debug/debug_tilegrid.c
 src/game/debug/debug_tilegrid.h
+src/game/debug/title_debug.c
+src/game/debug/title_debug.h
 src/game/debug/state_dump.c
 src/game/debug/state_dump.h
 src/game/debug/state_dump_font.c
@@ -316,6 +318,8 @@ src/game/world/render/cave_fade.h
 src/game/world/render/cave_palette.c
 src/game/world/render/cave_palette.h
 src/game/world/render/green_rupee.h
+src/game/world/render/ground_shadow.c
+src/game/world/render/ground_shadow.h
 src/game/world/render/mp_sprite_runtime.c
 src/game/world/render/mp_sprite_runtime.h
 src/game/world/render/ow_render.c

@@ -37,6 +37,7 @@ extern "C" {
 /* Cave identifier per NES Z_01.asm CaveSpec table.
  * 0x6A..0x7C maps to cave room types (sword/heart/shop/old man/etc.). */
 typedef unsigned char cave_id_t;
+#define CAVE_ID_MAUSOLEUM 0x7Eu
 
 /* Initialize cave subsystem for the given cave_id. Populates
  * CaveState typed struct + uploads cave BG CHR + loads palette via
@@ -95,6 +96,13 @@ void cave_draw_person(unsigned int slot);
  * draw is Phase 4 deferred (c_animate_item_object stub). NES table
  * CaveWareXs = $58/$78/$98 baked in as ware_xs[]. */
 void cave_draw_items(void);
+
+/* CaveWareXs[i] ($58/$78/$98). */
+unsigned char cave_ware_x(unsigned char i);
+/* Player standing on the ware at X (exact X, |Y-$98|<6), or PLAYER_REF_NONE. */
+unsigned char cave_ware_toucher_at(unsigned char x);
+/* NES InitCaveContinue @ChoosePermutation: money-game amounts + order. */
+void cave_money_game_shuffle(void);
 
 /* One state of the cave-person update state machine: format ware prices
  * into the textbox transfer buffer, OR if prices aren't being shown,

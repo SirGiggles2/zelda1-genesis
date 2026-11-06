@@ -11,6 +11,13 @@ typedef struct GameProfile {
 const GameProfile *game_profile_current(void);
 unsigned char game_profile_activate(unsigned char slot);
 void game_profile_clear(void);
+/* RAM-only Redux test profile; no persistent save slot. Quest is NES 0/1. */
+void game_profile_start_debug(unsigned char quest);
+static inline unsigned char game_profile_is_temporary(void)
+{
+    const GameProfile *profile = game_profile_current();
+    return profile->active && profile->slot == 255u;
+}
 /* T-332/T-358: per-frame render selectors read the cached flag directly.
  * g_profile_remix is cleared by game_profile_clear(), so it already carries
  * the old `active && remix` result; keep the getter in the header so every

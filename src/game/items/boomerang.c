@@ -1,5 +1,6 @@
 #include "../combat/combat_runtime.h"   /* T-116 Link item-use state */
 #include "boomerang.h"
+#include "combo_effects.h"
 #include "../world/render/sprite_render.h"
 #include "../world/object_dispatch.h"      /* object_move_shot / object_move_object */
 #include "../world/draw_dispatch.h"        /* draw_item_frame_tile */
@@ -82,6 +83,7 @@ static void sync_boomerang_pose(void)
 
 void roomrom_boomerang_init(void)
 {
+    COMBO_RAM->boom_kind=0u;
     player_boomerang_reset();
     publish_boomerang();
     roomrom_sprites_clear_boomerang();
@@ -96,14 +98,10 @@ void roomrom_boomerang_throw(link_face_t face, short link_x, short link_y)
 /* NES source: WieldBoomerang / return-to-thrower. Drained C: existing
  * lifecycle below. Coverage: shared caster identity, return and catch;
  * Stance: EXTEND. One team object, updated once in world order. */
-void roomrom_boomerang_throw_for_player(unsigned char player, link_face_t face, short link_x, short link_y)
+static void boomerang_spawn(unsigned char player)
 {
-    unsigned char st = BM_STATE;
     unsigned char d;
-    (void)face; (void)link_x; (void)link_y;
-    if (player >= 4u) return;
-    if ((F_NES_INV_BOOMERANG_N | F_ram_0675_N) == 0u) return;
-    if (st != 0u && (st & 0x80u) == 0u) return;
+    COMBO_RAM->boom_kind=0u;
     BM_REC->owner = player;
     BM_STATE = 0x10u;
     BM_LIMIT = k_limits[F_ram_0675_N ? 1u : 0u];
@@ -121,6 +119,16 @@ void roomrom_boomerang_throw_for_player(unsigned char player, link_face_t face, 
                                          : F_ram_0098;
     publish_boomerang();
 }
+
+void roomrom_boomerang_throw_for_player(unsigned char player, link_face_t face, short link_x, short link_y)
+{
+    (void)face;(void)link_x;(void)link_y;
+    if(player>=4u || !(F_NES_INV_BOOMERANG_N|F_ram_0675_N))return;
+    if(BM_STATE && !(BM_STATE&0x80u))return;
+    boomerang_spawn(player);
+}
+void combo_boom_spawn_prepaid(unsigned char player)
+{ boomerang_spawn(player); }
 
 unsigned char roomrom_boomerang_active(void)
 {
@@ -208,6 +216,11 @@ static void draw_boomerang_nes(void)
     if (attr != 0x08u) attr = (unsigned char)(attr + F_ram_0675_N);
     if ((BM_STATE & 0xF0u) == 0x20u) attr = 0x01u;
     tile = draw_item_frame_tile(0x1Du, frame);
+    if(combo_boom_kind()==COMBO_BOOM_FIRE)attr=(unsigned char)((attr&0xFCu)|2u);
+    if(combo_boom_kind()==COMBO_BOOM_BOMB||combo_boom_kind()==COMBO_FLYING_BOMB)
+        {tile=draw_item_frame_tile(1u,0u);attr=1u;}
+    if(combo_boom_kind()==COMBO_BOOM_ARROW)
+        {tile=draw_item_frame_tile(2u,0u);attr=(unsigned char)((attr&0xC0u)+(F_ram_0659_N-1u));}
     /* Narrow item tiles ($36/$38/$3A/$3C): X+4. */
     roomrom_sprites_set_boomerang_nes((short)(BM_X + 4u), (short)BM_Y,
                                       enemy_render_item_sat(tile, attr));
@@ -233,6 +246,8 @@ static void animate_and_draw(void)
 /* HandleArrowOrBoomerangBlocked -> DrawBoomerangAndCheckCollision. */
 static void handle_blocked(void)
 {
+    if((BM_STATE&0xF0u)==0x10u)combo_boom_blocked();
+    if(!BM_STATE)return;
     BM_CNT = 3u;
     BM_STATE = (unsigned char)(BM_STATE + 0x10u);
     draw_boomerang_nes();
@@ -263,6 +278,7 @@ void roomrom_boomerang_update(short link_x, short link_y)
     }
     if (st & 0x80u) { food_update(); return; }
     publish_boomerang();
+    if(combo_boom_update()){animate_and_draw();return;}
     F_ram_0000_R = 0u;
     if (hi == 0x10u) {
         unsigned char d = BM_DIR;
@@ -324,6 +340,7 @@ void roomrom_boomerang_update(short link_x, short link_y)
             (unsigned char)thrower->x, (unsigned char)thrower->y, BM);
     }
     if (F_ram_0000_R == 0x02u) {
+        combo_boom_finish();
         /* Caught: Link enters the catching state. */
         BM_LIMIT = 0u;
         if (BM_REC->owner == 0u) {

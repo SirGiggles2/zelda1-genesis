@@ -21,6 +21,12 @@ void inventory_pause_redraw_sheet(void);
 /* Publish the page sprite chain: HUD status markers plus, when show, the
  * position dot at NES coordinates (x,y). */
 void inventory_pause_page_sprites(unsigned char show, unsigned short x, unsigned short y);
+/* T-438 (Gauntlet sheet): append one sprite to the pause SAT chain at
+ * screen pixel (x,y); size = RENDER_SPRITE_SIZE, attr = full SAT word. */
+void inventory_pause_emit(short x, short y, unsigned short size, unsigned short attr);
+/* Pause art of inventory slot (tile + graded palette, no flips); *mode
+ * 0 narrow (draw at x+4), 1 mirrored pair, 2 slim pair (right = tile+2). */
+unsigned short inventory_pause_slot_attr(unsigned char slot, unsigned char *mode);
 /* 1 when this pause opened over a dungeon (UW sheet). */
 unsigned char inventory_pause_scene_uw(void);
 

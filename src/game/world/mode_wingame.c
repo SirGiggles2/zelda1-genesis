@@ -41,10 +41,12 @@
 #include "sprite_dispatch.h"
 #include "progress_dispatch.h"
 #include "ending_render.h"
+#include "../../state/scene_workspace.h"
 #include "cave/cave_dispatch.h" /* existing FormatDecimalByte */
 #include "core/core_dispatch.h"
 #include "inventory.h"
 #include "../../state/game_profile.h"
+#include "../gauntlet/gauntlet_runtime.h"
 #include "../enemies/enemy_render.h"
 #include "../../../engine/src/engine_state.h"  /* quest selector */
 
@@ -312,6 +314,14 @@ draw_story:
     case 4u:
         s_credit_rows = 0u;
         ending_render_reset();
+        /* The native room loader also uses VScrollAddrLo as transfer
+         * scratch. It can arrive here as 2 although no credits have
+         * scrolled: Q2 would then stop after its first screen, with the
+         * ending song still running. Give the ending its own clean
+         * counter lifecycle instead of inheriting room-load scratch. */
+        M13_VSCROLL_ADDR_LO = M13_VSCROLL_ADDR_HI = 0u;
+        M13_CUR_VSCROLL = M13_SWITCH_NT_REQ = 0u;
+        F_ram_050A_R = F_ram_050C_R = F_ram_050D_R = F_ram_050E_R = 0u;
         M13_CREDITS_TILE_OFFSET = 8u;
         F_ram_0011_R = 1u; /* BeginUpdateMode. */
         M13_GAME_SUBMODE = 0u;
@@ -406,8 +416,8 @@ static void mode13_sub1_text(void)
     if (M13_ENDING_FLASH_TIMER == 0u) {
         /* Advance to Sub3: load ending palette + bump submode. */
         M13_TILE_BUF_SELECTOR = 0x6Au;  /* NES selector for ending palette */
-        ++M13_GAME_SUBMODE;
-        ending_render_begin();
+        if(ending_render_begin())++M13_GAME_SUBMODE;
+        else {extern unsigned char g_ending_render_fault;if(g_ending_render_fault&8u)ending_render_error();}
         return;
     }
     /* The common NMI timer owner decrements $4D every tenth tick. */
@@ -476,6 +486,8 @@ static void mode13_sub3_credits(void)
 /* Sub4: hold triforce + Start-gate soft-reset (Z_02.asm:3461). */
 static void mode13_sub4_finalize(void)
 {
+    extern unsigned char g_ending_render_fault;
+    if(g_ending_render_fault&8u){ending_render_error();return;}
     mode13_hide_all_sprites();
     F_ram_0072_R = 0x78u;
     F_ram_0086_R = 0x88u;
@@ -491,14 +503,17 @@ static void mode13_sub4_finalize(void)
     }
 
     /* Start follows the existing mode-D save/file-select path. */
-    if ((M13_BUTTONS_PRESSED & 0x10u) == 0u) {
+    if ((M13_BUTTONS_PRESSED & 0x10u) == 0u &&
+        !(g_scene_workspace.owner&0x80u)) {
         return;
     }
-    mode13_end_game_mode();
+    if(ending_render_release())mode13_end_game_mode();
 }
 
 void mode13_wingame_update(void)
 {
+    /* T-265: Zelda rescued in the Gauntlet finale -> final reward/summary. */
+    if (gg_on_victory()) return;
     if (F_ram_0011_R == 0u) { mode13_init(); return; }
     unsigned char submode = M13_GAME_SUBMODE;
     if (submode >= 3u)

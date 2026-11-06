@@ -6,6 +6,8 @@
 
 #ifndef COLLISION_DISPATCH_H
 #define COLLISION_DISPATCH_H
+/* Native loaded weapon context; legacy player selector is independent. */
+void collision_set_sword_owner(unsigned char player);
 
 #ifdef __cplusplus
 extern "C" {
@@ -116,5 +118,8 @@ unsigned char collision_check_upgraded_wand_bubble(unsigned int monster_slot,
 #ifdef __cplusplus
 }
 #endif
+
+/* Boss-specific finishing admission; preserves the boss-owned death/reward. */
+void collision_check_monster_sword_contact(unsigned int monster_slot,unsigned int weapon_slot);
 
 #endif /* COLLISION_DISPATCH_H */

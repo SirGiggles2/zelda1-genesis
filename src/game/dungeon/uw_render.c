@@ -5,6 +5,7 @@
  *
  * Phase 12.2 SGDK-1 cleanup: dropped <genesis.h>; route VRAM-read
  * via render_vram_read_word adapter. */
+#include "../gauntlet/gauntlet_runtime.h"
 #include "uw_render.h"
 #include "../../../engine/src/uw_room_blob.h"
 #include "render_abi.h"
@@ -48,6 +49,11 @@ _Static_assert(UW_DITHER_TILE_BASE + UW_DITHER_TILE_COUNT <= ROOMROM_SUBSCREEN_S
 
 static unsigned char dither_enabled(void)
 {
+    /* T-265: Gauntlet false walls are see-through only with the
+     * magnifying glass, on every floor theme (both quests). */
+    if (gg_active())
+        return (unsigned char)(s_uw_map_id == ROOMROM_MAP_REDUX &&
+                               game_profile_is_remix() && GG_FLAG_GLASS);
     return s_uw_map_id == ROOMROM_MAP_REDUX && s_uw_quest == 2u &&
            game_profile_is_remix();
 }
@@ -80,6 +86,11 @@ static unsigned char dither_flags(unsigned char room)
     s_dither_mask=mask;
     return mask;
 }
+
+/* Room whose doorway faces are being written (scroll prelayout draws the
+ * destination room while RoomId is still the source room); 0xFF = RoomId. */
+static unsigned char s_face_room = 0xFFu;
+void roomrom_uw_room_render_set_face_room(unsigned char room) { s_face_room = room; }
 
 unsigned char roomrom_uw_room_render_false_wall_mask(unsigned char room_id)
 {
@@ -254,10 +265,18 @@ unsigned char roomrom_uw_room_render_get_quest(void)
     return s_uw_quest;
 }
 
+static int find_blob_entry_explicit(unsigned char level, unsigned char quest,
+                                    unsigned char room_id);
 static int find_blob_entry(unsigned char level, unsigned char room_id)
 {
     unsigned char want_map = (s_uw_map_id == ROOMROM_MAP_REDUX) ? 1u : 0u;
     unsigned short idx_plus_one;
+    if (gg_active()) {
+        /* T-265: generated room -> its captured source room. */
+        unsigned char q, lv, src;
+        if (!gg_source_room(room_id, &q, &lv, &src)) return -1;
+        return find_blob_entry_explicit(lv, q, src);
+    }
     if (s_uw_quest >= 3u || level >= 10u || room_id >= 128u) return -1;
     idx_plus_one = g_uw_room_lookup[want_map][s_uw_quest][level][room_id];
     if (idx_plus_one != 0u) return (int)(idx_plus_one - 1u);
@@ -293,6 +312,18 @@ static int find_blob_entry_explicit(unsigned char level,
     if (quest >= 3u || level >= 10u || room_id >= 128u) return -1;
     idx_plus_one = g_uw_room_lookup[want_map][quest][level][room_id];
     return (idx_plus_one == 0u) ? -1 : (int)(idx_plus_one - 1u);
+}
+
+/* T-265: explicit lookups of a generated room resolve its source room. */
+static int find_blob_entry_mapped(unsigned char level, unsigned char quest,
+                                  unsigned char room_id)
+{
+    if (gg_active()) {
+        unsigned char q, lv, src;
+        if (!gg_source_room(room_id, &q, &lv, &src)) return -1;
+        return find_blob_entry_explicit(lv, q, src);
+    }
+    return find_blob_entry_explicit(level, quest, room_id);
 }
 
 static void load_palette_from_blob(int idx)
@@ -360,7 +391,7 @@ void roomrom_uw_room_render_load_palette(unsigned char room_id)
      * from a sibling level (layout-correct) must still take THIS level's
      * palette via load_palette_from_levelinfo (which reuses any same-level
      * room's captured PALRAM — BG palette is a per-level constant on NES). */
-    int idx = find_blob_entry_explicit(s_uw_level, s_uw_quest, room_id);
+    int idx = gg_active() ? -1 : find_blob_entry_explicit(s_uw_level, s_uw_quest, room_id);
     if (idx >= 0) {
         load_palette_from_blob(idx);
     } else {
@@ -600,7 +631,7 @@ static void write_tile_raw(unsigned char col, unsigned char row,
     if (!s_uw_tables_built) uw_tables_build();   /* s_uw_word = tile_word */
     plane_write(dst, wrapped_plane_row((unsigned short)(s_live_row_base + row +
                                                         ROOMROM_ROOM_FIRST_ROW)),
-                dither_word(dither_flags(F_ram_00EB_N2),col,row,raw_tile,pal,
+                dither_word(dither_flags(s_face_room != 0xFFu ? s_face_room : F_ram_00EB_N2),col,row,raw_tile,pal,
                     (unsigned short)(s_uw_word[pal & 0x03u][raw_tile] | edge_priority(col))));
     s_target_plane = saved;
 }
@@ -770,6 +801,15 @@ void roomrom_uw_room_render_prepare_drop(void)
     s_uwp_buf = (unsigned short *)0;
     s_uwp_room = 0xFFu;
     s_uwp_cols = 0u;
+}
+
+/* T-265: a new Gauntlet floor replaces the installed block under the same
+ * level/quest key; drop every room-keyed cache derived from it. */
+void roomrom_uw_room_render_invalidate(void)
+{
+    roomrom_uw_room_render_prepare_drop();
+    s_lba_attr_room[0] = s_lba_attr_room[1] = 0xFFu;
+    s_dither_key_room = 0xFFu;
 }
 
 /* Tile classes of metatile column src_col: door priority cache (plane
@@ -1177,7 +1217,7 @@ unsigned char roomrom_uw_room_render_raw_tile_at_room(unsigned char level,
     int idx;
     if (col >= ROOMROM_UW_BLOB_COLS) return 0u;
     if (row >= ROOMROM_UW_BLOB_ROWS) return 0u;
-    idx = find_blob_entry_explicit(level, quest, room_id);
+    idx = find_blob_entry_mapped(level, quest, room_id);
     if (idx < 0) return 0u;
     return g_uw_room_nt[idx][row * ROOMROM_UW_BLOB_COLS + col];
 }

@@ -114,6 +114,10 @@ void          roomrom_main_set_underground_exit_type(unsigned char uet);
 unsigned char roomrom_main_current_quest(void);
 void          roomrom_main_set_quest(unsigned char quest);
 
+/* T-440: the next OW cave check places the loaded player at (x, y) (an
+ * entrance tile, grid-aligned) and enters without player input. */
+void          roomrom_main_request_cave_entry(unsigned char x, unsigned char y);
+
 /* Read this-frame input dpad mask in NES `ObjInputDir` format:
  *   bit 0 = RIGHT (E)
  *   bit 1 = LEFT  (W)

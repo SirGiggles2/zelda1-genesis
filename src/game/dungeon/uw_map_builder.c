@@ -67,14 +67,12 @@ unsigned char uw_map_room_visited(unsigned char room)
     return (unsigned char)((uw_room_flags(room) & 0x20u) != 0u);
 }
 
-/* NES Submenu_WriteScanningMapRoomMark + CalcOpenDoorwayMask for one room. */
-static unsigned char uw_room_glyph(unsigned char room)
+/* NES CalcOpenDoorwayMask (Z_05.asm:7726) for one room: up $08, down $04,
+ * left $02, right $01 set when that doorway is open. */
+unsigned char uw_map_room_doors(unsigned char room)
 {
     const unsigned char flags = uw_room_flags(room);
-    /* Unvisited: OpenDoorwayMask defaults to $13 -> $13+$E2 = $F5 blank. */
-    if ((flags & 0x20u) == 0u) return 0xF5u;
-
-    /* Visited: shift the 4 cardinal doors into a 4-bit mask, MSB first
+    /* Shift the 4 cardinal doors into a 4-bit mask, MSB first
      * (up $08 / down $04 / left $02 / right $01). */
     static const unsigned char dirbit[4] = { 0x08u, 0x04u, 0x02u, 0x01u };
     static const unsigned char diridx[4] = { 3u,    2u,    1u,    0u    };
@@ -90,7 +88,15 @@ static unsigned char uw_room_glyph(unsigned char room)
         }
         mask = (unsigned char)(((unsigned char)(mask << 1) | is_open) & 0x0Fu);
     }
-    return (unsigned char)(0xE2u + mask);
+    return mask;
+}
+
+/* NES Submenu_WriteScanningMapRoomMark for one room. */
+static unsigned char uw_room_glyph(unsigned char room)
+{
+    /* Unvisited: OpenDoorwayMask defaults to $13 -> $13+$E2 = $F5 blank. */
+    if ((uw_room_flags(room) & 0x20u) == 0u) return 0xF5u;
+    return (unsigned char)(0xE2u + uw_map_room_doors(room));
 }
 
 void uw_map_build(unsigned char level, unsigned char out[8][16])

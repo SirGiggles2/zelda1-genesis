@@ -195,6 +195,54 @@ void inventory_rupee_tick(unsigned char frame_counter)
     if (previous != g_inventory.rupees) inventory_hud_mark_dirty();
 }
 
+/* Native large awards bypass the byte-sized animation queue. Settle older
+ * transactions first so an old debit cannot consume the newly collected award. */
+void inventory_rupee_credit_immediate(unsigned short count)
+{
+    const unsigned short cap = game_profile_is_remix() ? 999u : 255u;
+    unsigned long previous = (unsigned long)inventory_rupees_current() + F_NES_RUPEES_TO_ADD;
+    if (previous > cap) previous = cap;
+    previous = previous > F_ram_067E ? previous - F_ram_067E : 0u;
+    F_NES_RUPEES_TO_ADD = 0u;
+    F_ram_067E = 0u;
+    g_inventory.rupees_to_add = 0u;
+    g_inventory.rupees_to_sub = 0u;
+    const unsigned long total = previous + count;
+    const unsigned short value = total > cap ? cap : (unsigned short)total;
+    if (game_profile_is_remix()) {
+        const unsigned short remainder = (unsigned short)(value % 100u);
+        const unsigned short projection = (unsigned short)((value / 100u) * 160u + remainder);
+        F_ram_067B = (unsigned char)(value / 100u);
+        F_ram_067A = (unsigned char)((remainder / 10u) * 16u + remainder % 10u);
+        F_ram_066D = (unsigned char)(projection > 255u ? 255u : projection);
+    } else {
+        F_ram_066D = (unsigned char)value;
+    }
+    g_inventory.rupees = value;
+    inventory_hud_mark_dirty();
+}
+
+/* T-265: menu purchases/bets settle at once (no HUD tick runs on a menu
+ * screen): settle queued transactions, then subtract, floor 0. */
+void inventory_rupee_debit_immediate(unsigned short count)
+{
+    unsigned short now;
+    inventory_rupee_credit_immediate(0u);
+    now = inventory_rupees_current();
+    now = now > count ? (unsigned short)(now - count) : 0u;
+    if (game_profile_is_remix()) {
+        const unsigned short remainder = (unsigned short)(now % 100u);
+        const unsigned short projection = (unsigned short)((now / 100u) * 160u + remainder);
+        F_ram_067B = (unsigned char)(now / 100u);
+        F_ram_067A = (unsigned char)((remainder / 10u) * 16u + remainder % 10u);
+        F_ram_066D = (unsigned char)(projection > 255u ? 255u : projection);
+    } else {
+        F_ram_066D = (unsigned char)now;
+    }
+    g_inventory.rupees = now;
+    inventory_hud_mark_dirty();
+}
+
 void inventory_rupee_credit(unsigned char count)
 {
     unsigned short total = (unsigned short)(F_NES_RUPEES_TO_ADD + count);

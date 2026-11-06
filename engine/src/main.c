@@ -21,9 +21,11 @@
 #include "../../src/game/items/bomb.h"           /* Phase 12.2 promoted */
 #include "../../src/game/items/combo_party.h"    /* T-260 Remix B+C combos */
 #include "../../src/game/items/combo_recipes.h"  /* T-260 burst update */
+#include "../../src/game/items/combo_effects.h"
 #include "../../src/game/world/scene_load.h"  /* Phase 12.2 promoted */
 #include "../../src/game/world/palette_tick_runtime.h"  /* Phase 12.2 promoted */
 #include "cave_dispatch.h"  /* debate 006 D2: native cave gamemode entry */
+#include "../../src/game/gauntlet/gauntlet_runtime.h"  /* gg_cave_person_blocks (T-436) */
 #include "../../src/game/cave/cave_entrance.h"  /* Tier 0 cave-entrance detect */
 #include "../../src/game/combat/terrain_query.h"
 #include "../../src/game/combat/collision_dispatch.h"  /* Tier 0 tile-under-Link lookup */
@@ -76,6 +78,7 @@ extern void core_destroy_monster(unsigned int slot);
 #include "../../src/state/input_state.h"  /* T-367: held/pressed/released per player */
 #include "../../src/game/items/item_object.h"
 #include "../../src/state/weapon_state.h"  /* T-367: per-player sword owner */
+#include "../../src/game/player/fairy_abilities.h"
 #include "../../src/game/player/player_runtime.h"  /* T-367: native movement integration */
 #include "enemy_loop.h"                   /* Phase 7 Task 7.2 step 2 (WT-5) */
 #include "enemy_loop_probe.h"             /* Phase 7 Task 7.2 step 2 probe */
@@ -92,6 +95,7 @@ extern void core_destroy_monster(unsigned int slot);
 #include "save_serializer_probe.h"        /* Phase 9 Task 9.7 save serializer tests */
 #include "../../src/game/world/mode_dispatch.h"  /* Phase 9.7 gameplay-mode dispatcher */
 #include "../../src/game/world/mode_wingame.h"
+#include "../../src/game/world/ending_render.h"
 #include "../../src/game/world/level_info_install.h"  /* substrate: install $687E..$6C7D LBA + LevelInfo */
 #include "../../src/game/items/sword_shot.h"
 #include "../../src/game/enemies/enemy_render.h"      /* Phase 7: NES OAM -> Genesis SAT bridge */
@@ -302,8 +306,7 @@ static void roomrom_hud_b_item_update(unsigned char native_descriptors)
     }
     VDP_setSpriteFull(ROOMROM_SPRITE_SLOT_HUD_B_ITEM, bx, (bx < 0) ? (s16)-32 : hud_y,
         RENDER_SPRITE_SIZE(1, 2), battr, ROOMROM_SPRITE_SLOT_HUD_B_ITEM_R);
-    VDP_setSpriteFull(ROOMROM_SPRITE_SLOT_HUD_B_ITEM_R, ax, (ax < 0) ? (s16)-32 : hud_y,
-        RENDER_SPRITE_SIZE(1, 2), aattr, ROOMROM_SPRITE_SLOT_HUD_PLAYER);
+    roomrom_sprites_set_hud_sword(ax, (ax < 0) ? (s16)-32 : hud_y, aattr);
     VDP_setSpriteFull(ROOMROM_SPRITE_SLOT_HUD_C_ITEM, cx, (cx < 0) ? (s16)-32 : hud_y,
         RENDER_SPRITE_SIZE(1, 2), cattr, ROOMROM_SPRITE_SLOT_MP_LINK2);
     /* Phase 8 W0c safeguard: the pause subscreen writes the SAT directly,
@@ -441,6 +444,13 @@ static u8             s_uw_edge = 0u;
 enum { LVL_NONE = 0, LVL_STAIRS, LVL_CURTAIN, LVL_EXIT_LOAD, LVL_STEP_OUT,
        LVL_CAVE_EXIT, LVL_PLAY_INIT, LVL_MODE3_INIT, LVL_MODE2_INIT };
 static u8             s_lvl_phase = LVL_NONE;
+/* T-440: a scripted arrival on an entrance tile (Gauntlet crypt floor:
+ * graveyard $41 grave stairs, roomrom_main_request_cave_entry). */
+static u8 s_cave_entry_req, s_cave_entry_req_x, s_cave_entry_req_y;
+/* Set by InitMode3 Sub8 when a level load ends in such a scripted cave
+ * entry: the arrival room is never shown (playfield black, no curtain
+ * reveal, no iris opening) until the cave load blank. */
+static u8 s_cave_entry_cover;
 static u8             s_lvl_target_y = 0u;
 static u8             s_lvl_step = 0u;
 static u8             s_lvl_timer = 0u;
@@ -1200,6 +1210,7 @@ static void cave_fade_load_blank_handler(unsigned char stage)
         s_nes_load_base = s_frame_counter;
         nes_load_clock_start(&k_cave_enter_tl);
         s_cave_load_blank = 1u;
+        s_cave_entry_cover = 0u;   /* T-440: the load blank covers from here */
         roomrom_sprites_set_link_pose((short)-32, (short)-32,
                                       PLAYER(0).face, 0u);
     } else {
@@ -1433,13 +1444,20 @@ static void link_nes_modify_dir_at_grid_point(unsigned char in, link_dir_t *movi
  * (UpdateMode4and6EnterLeave walks to ObjGridOffset 0 / +-8). */
 static void link_nes_move_object_raw(link_dir_t dir)
 {
+    const u8 normal_speed=s_link_qspeed;
     /* Declared bridge: the native movement integrator owns position,
      * q-speed fraction and grid offset. The legacy host statics are the
      * current publication view for collision/render consumers. */
     PLAYER(0).pos_frac = s_link_pos_frac;
     PLAYER(0).grid_offset = s_link_grid_offset;
     PLAYER(0).qspeed_frac = s_link_qspeed;
+    /* ALttP dash speed $40 is4px/tick. Each collision-tested substep is1px. */
+    if(game_profile_is_remix() && fairy_action_dashing(fairy_action_player(s_mp_extra)))
+        PLAYER(0).qspeed_frac=0x40u;
+    else if(game_profile_is_remix())
+        PLAYER(0).qspeed_frac=fairy_action_walk_speed(fairy_action_player(s_mp_extra),normal_speed);
     player_runtime_move_object(&PLAYER(0), (unsigned char)dir);
+    PLAYER(0).qspeed_frac=normal_speed;
     s_link_pos_frac = PLAYER(0).pos_frac;
     s_link_grid_offset = PLAYER(0).grid_offset;
 }
@@ -3357,10 +3375,8 @@ static void mode3_init_tick(void)
     case 3u: case 4u: break;                     /* play-area attributes */
     case 5u: F_ram_0014 = 0x0Eu; break;    /* status bar statics */
     case 6u: {                                   /* status bar map (HasMap) */
-        const u8 lvl = F_ram_0010;
-        const u8 lz = (u8)(lvl - 1u);
-        if (lvl == 0u ||
-            (nes_ram[(lz >= 8u) ? 0x066Au : 0x0668u] & (u8)(1u << (lz & 7u)))) /* native_ram bulk:dyn_select */
+        /* room_has_map: Map bit of the level ($668/$66A), or Golden Map. */
+        if (F_ram_0010 == 0u || room_has_map())
             F_ram_0014 = 0x44u;
         break;
     }
@@ -3419,6 +3435,10 @@ static void mode3_init_tick(void)
     F_ram_007D = 0x11u;
     F_ram_0017 = 0u;
     curtain_hide();
+    /* T-440: an arrival that drops straight into a cave keeps the room
+     * unseen: curtain_hide left the playfield black (or the closed iris
+     * covers it); no column reveal or iris opening follows. */
+    s_cave_entry_cover = (u8)(s_cave_entry_req && F_ram_0010 == 0u);
     level_hud_static_only();
     roomrom_sprites_set_link_pose((short)-32, (short)-32, PLAYER(0).face, 0u);
     enemy_render_reset_oam();
@@ -4184,7 +4204,7 @@ stepped_out:
     }
     /* Mode 3 UpdateWorldCurtainEffect: columns $10-k and $11+k (1-based)
      * when Link's ObjTimer has run out, then a 5-frame delay. */
-    if (circle_transition_waiting()) {
+    if (circle_transition_waiting() || s_cave_entry_cover) {   /* T-440: no reveal */
         s_lvl_step = 16u;
         F_ram_007C = 0u;
         F_ram_007D = 0x21u;
@@ -4554,8 +4574,28 @@ static void check_lift_item(void)
 
 /* T-251: cave-entrance check for the player whose slot-0 context is
  * loaded. Same gates and transition setup as the P1 path. */
+/* T-440: the next cave check places the loaded player exactly on the
+ * requested entrance tile, grid-aligned and at rest, so the entry fires
+ * without player input (a held pad would otherwise walk off the tile). */
+void roomrom_main_request_cave_entry(unsigned char x, unsigned char y)
+{
+    s_cave_entry_req = 1u;
+    s_cave_entry_req_x = x;
+    s_cave_entry_req_y = y;
+}
+
 static unsigned char mp_try_cave_entry(void)
 {
+    if (s_cave_entry_req && s_scene == SCENE_OW) {
+        s_cave_entry_req = 0u;
+        PLAYER(0).x = s_cave_entry_req_x;
+        PLAYER(0).y = s_cave_entry_req_y;
+        PLAYER(0).face = LINK_FACE_UP;
+        F_ram_0070 = s_cave_entry_req_x;
+        F_ram_0084 = s_cave_entry_req_y;
+        s_link_grid_offset = 0;
+        s_link_pos_frac = 0u;
+    }
     unsigned char y_low = (unsigned char)((unsigned char)PLAYER(0).y & 0x0Fu);
     unsigned char gate_pass = (s_move_style == MOVE_STYLE_ALTTP)
         ? (unsigned char)(y_low >= 0x0Cu && y_low <= 0x0Eu)
@@ -5063,6 +5103,7 @@ static void circle_walk_tick(void)
 /* T-251: NES UpdatePlayer movement core. P1 calls it directly; P2..P4
  * call it through the slot-0 context switch so speed, grid alignment,
  * terrain/doorway collision, ladder/water and shove are identical. */
+static u8 player_fairy_facing_nes_dir(unsigned char player);
 static void player_move_nes_core(u16 joy)
 {
     if ((F_ram_00AC & 0xC0u) == 0x40u) return;
@@ -5156,7 +5197,7 @@ static void player_move_nes_core(u16 joy)
                     unsigned char t1 = F_CAVE_ROOM_TYPE;
                     F_ram_000F = link_nes_bit_of(moving_dir);
                     progress_check_tile_objects_blocking();
-                    if (t1 == 0x36u || (t1 >= 0x4Bu && t1 < 0x53u))
+                    if (t1 == 0x36u || (t1 >= 0x4Bu && t1 < 0x53u) || gg_cave_person_blocks(t1))
                         uw_person_check_person_blocking();
                     /* Caves (modes $B/$C): CheckSubroom always runs
                      * CheckPersonBlocking (Z_05.asm:3113), so Link stops
@@ -5320,6 +5361,57 @@ static void player_move_nes_core(u16 joy)
             if (!roomrom_combat_link_locked()) s_link_draw_pending = 1u;
 }
 
+/* T429: reuse the complete collision/grid step for every dash increment.
+ * Stop at the first blocked step or transition; never teleport over terrain. */
+static u8 player_fairy_pad_dir(u16 joy)
+{
+    return (joy&BUTTON_RIGHT?1u:0u)|(joy&BUTTON_LEFT?2u:0u)|
+        (joy&BUTTON_DOWN?4u:0u)|(joy&BUTTON_UP?8u:0u);
+}
+static void player_move_with_fairy(u16 joy)
+{
+    FairyAction *a=fairy_action_player(s_mp_extra);
+    u8 steps=1u;
+    if(game_profile_is_remix()) {
+        if(a->dash) {
+            PLAYER(0).dir=a->dir==1u?LINK_DIR_RIGHT:a->dir==2u?LINK_DIR_LEFT:
+                a->dir==4u?LINK_DIR_DOWN:LINK_DIR_UP;
+            PLAYER(0).face=a->dir==1u?LINK_FACE_RIGHT:a->dir==2u?LINK_FACE_LEFT:
+                a->dir==4u?LINK_FACE_DOWN:LINK_FACE_UP;
+            F_ram_0098=a->dir;
+        }
+        if(a->spin || (a->dash && a->windup))return;
+        if(fairy_action_dashing(a))steps=4u;
+    }
+    while(steps--) {
+        const short x=PLAYER(0).x,y=PLAYER(0).y;
+        const u8 room=s_room_id,mode=F_ram_0012;
+        player_move_nes_core(joy);
+        /* ALttP held-sword strafing: movement never turns sword/shield. */
+        if(game_profile_is_remix() && a->charge && !a->spin && !a->dash) {
+            PLAYER(0).dir=a->dir==1u?LINK_DIR_RIGHT:a->dir==2u?LINK_DIR_LEFT:
+                a->dir==4u?LINK_DIR_DOWN:LINK_DIR_UP;
+            PLAYER(0).face=a->dir==1u?LINK_FACE_RIGHT:a->dir==2u?LINK_FACE_LEFT:
+                a->dir==4u?LINK_FACE_DOWN:LINK_FACE_UP;
+            F_ram_0098=a->dir;
+        }
+        if(room!=s_room_id || mode!=F_ram_0012 || s_scroll_state!=SCROLL_NONE ||
+           s_lvl_phase!=LVL_NONE || roomrom_world_transition_is_active()) {
+            roomrom_combat_fairy_input(s_mp_extra,0u,0u,0u);break;
+        }
+        if(a->dash && !a->windup && x==PLAYER(0).x && y==PLAYER(0).y) {
+            roomrom_combat_fairy_input(s_mp_extra,0u,0u,0u);break;
+        }
+    }
+}
+/* Movement heading remains independent for grid traversal. Publish the
+ * latched sword/shield heading at the later combat boundary as well. */
+static u8 player_fairy_facing_nes_dir(unsigned char player)
+{
+    const FairyAction *a=fairy_action_player(player);
+    return game_profile_is_remix() && a->charge && !a->spin && !a->dash ?
+        a->dir : link_nes_bit_of(s_link_dir);
+}
 #define MP_WEAPON_SLOT_COUNT 1u
 #define MP_CONTEXT_SWORD 1u
 #define MP_CONTEXT_ALL 2u
@@ -5377,6 +5469,26 @@ unsigned char roomrom_item_extra_arrow_pose(unsigned char player,
 /* 1 while a player owns live weapon cells. Players with no live weapon
  * skip the weapon context switch (the expensive part). */
 static unsigned char s_mp_weapon_dirty[3];
+
+/* T-260 remote-arrow cancellation uses this existing context owner.
+ * PlayerRam.arrow_rod is not enrolled yet; it must not become a mirror. */
+void roomrom_combo_arrow_cancel(unsigned char player)
+{
+    if(player>=g_player_count)return;
+    if(player==0u||g_cur_player==player)F_ram_00AC_O(18u)=0u;
+    if(player) {
+        s_mp_weapon[player-1u][0u][3u]=0u;
+        /* One final full weapon pass clears the already-submitted sprite. */
+        s_mp_weapon_dirty[player-1u]=1u;
+    }
+}
+
+unsigned char roomrom_combo_arrow_live(unsigned char player)
+{
+    if(player>=g_player_count)return 0u;
+    return (unsigned char)((player==0u||g_cur_player==player)?
+        F_ram_00AC_O(18u)!=0u:s_mp_weapon[player-1u][0u][3u]!=0u);
+}
 
 static void mp_clear_weapon_state(void)
 {
@@ -5571,7 +5683,9 @@ void roomrom_main_gleeok_party_collisions(unsigned int slot)
         link_ctx_load_player(i, MP_CONTEXT_ALL);
         roomrom_combat_publish_player_sword(i);
         sword_shot_swap_in(i, &beam);
+        collision_set_sword_owner(i);
         link_collision_check_monster_collisions_for_player(slot, i);
+        collision_set_sword_owner(0u);
         sword_shot_swap_out(&beam);
         link_ctx_store_player(i, MP_CONTEXT_ALL);
         if (F_ram_04F0_X2(slot) != 0u) break;
@@ -5691,6 +5805,8 @@ static inline __attribute__((always_inline)) unsigned char mp_active_monster_in_
 {
     unsigned char dx, dy;
     unsigned char x_radius = radius;
+    const unsigned short boss_distance = enemy_loop_mausoleum_boss_distance(m, x, y);
+    if (boss_distance != 0xFFFFu) return boss_distance <= radius;
     /* NES source: Z_04.asm:Gohma_CheckCollisions, five X parts at +/-16.
      * Drained C: boss_gohma.c multipart collision owner.
      * Coverage: extra idle/body and sword broad-phase admission.
@@ -5735,6 +5851,11 @@ static unsigned char mp_sword_battery_in_range(const PlayerState *p,
     unsigned char player, unsigned char monster, unsigned char reach)
 {
     unsigned char mx, my;
+    const unsigned short boss_distance = enemy_loop_mausoleum_boss_distance(monster, p->x, p->y);
+    if (boss_distance != 0xFFFFu)
+        return (unsigned char)(boss_distance <= reach ||
+            enemy_loop_mausoleum_boss_distance(monster, g_player_beam[player].x,
+                                               g_player_beam[player].y) <= 40u);
     if (F_ram_034F_X2(monster) >= 0x27u) return 1u;
     mx = F_ram_0070_X2(monster);
     my = F_ram_0084_X2(monster);
@@ -5748,6 +5869,7 @@ static unsigned char mp_sword_battery_in_range(const PlayerState *p,
 
 static void mp_check_player_collisions(unsigned char i, unsigned char weapons)
 {
+    collision_set_sword_owner(i);
     PlayerState *p = &PLAYER(0);
     /* Weapon hits and body contact through the real NES battery, with this
      * player's Link/weapon cells loaded. A live weapon can reach remote
@@ -5776,7 +5898,8 @@ static void mp_check_player_collisions(unsigned char i, unsigned char weapons)
                 if (mp_monster_in_range(p->x, p->y, m, 16u)) {
                     const short dx = (short)((short)F_ram_0070_X2(m) - p->x);
                     const short dy = (short)((short)F_ram_0084_X2(m) - p->y);
-                    const unsigned short d = (unsigned short)
+                    const unsigned short boss_distance = enemy_loop_mausoleum_boss_distance(m, p->x, p->y);
+                    const unsigned short d = boss_distance != 0xFFFFu ? boss_distance : (unsigned short)
                         ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy));
                     if (d < best_d) { best_d = d; best = m; }
                 }
@@ -5799,6 +5922,7 @@ static void mp_check_player_collisions(unsigned char i, unsigned char weapons)
         }
     }
 
+    collision_set_sword_owner(0u);
 }
 
 /* T-251: per-player sword, items and contact. Runs with the player's
@@ -5886,6 +6010,11 @@ static unsigned char mp_player_weapon_context(unsigned char player)
     const u16 sword_button = BUTTON_A;
     if ((edges & item_button) || combo_party_pending_fire(player) || s_mp_weapon_dirty[player - 1u])
         return MP_CONTEXT_ALL;
+    if(game_profile_is_remix()) {
+        const FairyAction *a=fairy_action_player(player);
+        if(fairy_action_sword_out(a) || a->tap_timer || a->previous_dir || a->sword_held)
+            return MP_CONTEXT_SWORD;
+    }
     if ((edges & sword_button) || g_player_sword[player].state || g_player_beam[player].state)
         return MP_CONTEXT_SWORD;
     return 0u;
@@ -5967,10 +6096,15 @@ static unsigned char mp_try_native_stationary(unsigned char i, u16 pad,
     u16 edges, unsigned char weapons, MPContactCache *cache)
 {
     PlayerState *p = &PLAYER(i);
+    if(game_profile_is_remix()) {
+        const FairyAction *a=fairy_action_player(i);
+        /* Released input must still advance charge/spin/tap-window state. */
+        if(fairy_action_sword_out(a) || a->tap_timer || a->previous_dir || a->sword_held)return 0u;
+    }
     BeamLegacyContext saved;
     unsigned char m, dir;
     unsigned char check_warp;
-    if (weapons == MP_CONTEXT_ALL || (!weapons && p->state) || pad || edges ||
+    if (combo_player_hazard_live() || weapons == MP_CONTEXT_ALL || (!weapons && p->state) || pad || edges ||
         (g_player_beam[i].state & 0x80u) ||
         G_PLAYERS[i].paralyzed || G_PLAYERS[i].ladder_slot ||
         G_PLAYERS[i].warp_exit_type || G_PLAYERS[i].warp_exit_host ||
@@ -6144,7 +6278,7 @@ static unsigned char mp_run_extra_players(void)
          * and combat battery. Keep the full path while any pending state
          * can still change position/damage/animation. */
         if (pad == 0u && use_weapons == 0u &&
-            !roomrom_candle_fire_active() &&
+            !roomrom_candle_fire_active() && !combo_player_hazard_live() &&
             G_PLAYERS[i].ladder_slot == 0u &&
             !mp_warp_candidate(pi) &&
             (action_edges & (BUTTON_A | BUTTON_B)) == 0u &&
@@ -6203,6 +6337,8 @@ static unsigned char mp_run_extra_players(void)
             F_ram_04F0--;
         /* Start before Walker_Move/AnimateLinkBase, as P1 does. Input has
          * already passed the selected profile/remap policy. */
+        roomrom_combat_fairy_input(i,(input_state_game_held(i)&BUTTON_A)!=0u,player_fairy_pad_dir(pad),
+            (unsigned char)(!item_ring_player_browsing(i) && !G_PLAYERS[i].paralyzed));
         if ((input_state_game_pressed(i) & BUTTON_A) != 0u)
             roomrom_combat_try_player_swing(i);
         /* NES source: Walker_Move -> Obj_Shove. Drained C:
@@ -6215,7 +6351,7 @@ static unsigned char mp_run_extra_players(void)
             const unsigned char room_before = s_room_id;
             const unsigned char mode_before = F_ram_0012;
             const unsigned char scene_before = (unsigned char)s_scene;
-            player_move_nes_core(pad);
+            player_move_with_fairy(pad);
             (void)mp_try_cave_entry();
             if (F_ram_0012 == 5u && s_lvl_phase == LVL_NONE &&
                 s_scroll_state == SCROLL_NONE && !cave_fade_is_active() &&
@@ -6240,10 +6376,12 @@ static unsigned char mp_run_extra_players(void)
          * transitions. A second 16..224/32..208 clamp prevented extras from
          * reaching the NES screen-edge and cave-exit coordinates. */
         if (s_link_dir != LINK_DIR_NONE)
-            F_ram_0098 = link_nes_bit_of(s_link_dir);
+            F_ram_0098 = player_fairy_facing_nes_dir(i);
         if (s_mode == MODE_WALK && s_move_style == MOVE_STYLE_NES)
             link_ladder_end_move();
         roomrom_combat_end_move_and_animate();
+        if(game_profile_is_remix() && fairy_action_player(i)->dash)
+            F_ram_03E4=fairy_action_dash_frame(fairy_action_player(i));
         s_link_frame = (u8)((F_ram_03E4 & 1u) ^
             ((PLAYER(0).face == LINK_FACE_LEFT ||
               PLAYER(0).face == LINK_FACE_RIGHT) ? 1u : 0u));
@@ -6287,6 +6425,11 @@ static unsigned char mp_run_extra_players(void)
                 }
                 s_mp_draw_sig[i - 1u] = sig;
             }
+        }
+        if(game_profile_is_remix() && fairy_action_player(i)->spin) {
+            roomrom_sprites_set_mp_attack_pose(i,(short)PLAYER(0).x,(short)PLAYER(0).y,
+                (link_face_t)g_player_sword[i].face,F_ram_04F0);
+            s_mp_draw_sig[i-1u]=~0UL;
         }
         link_ctx_store_player(i, use_weapons);
         if (s_mp_owner != 0u) break;
@@ -6370,12 +6513,16 @@ static unsigned char frame_pipeline_steady(void)
 void roomrom_debug_tick(void)
 {
         if(!item_ring_host_enabled()) {
+            if(game_profile_is_remix()) {
+                u8 p;for(p=0u;p<4u;p++)roomrom_combat_fairy_input(p,0u,0u,0u);
+            }
             item_ring_reset_all();
             if (game_profile_is_remix()) combo_party_reset_all();
             if (game_profile_is_remix() && F_ram_0012 != 5u && F_ram_0012 != 9u &&
                 F_ram_0012 != 0x0Bu && F_ram_0012 != 0x0Cu) {
                 roomrom_arrow_explosive_clear();
                 combo_burst_clear();
+                combo_effects_clear();
             }
         }
         /* DEBUG SENTINEL â€” capture players[0]+s_room_id at TOP-of-tick
@@ -6467,6 +6614,9 @@ void roomrom_debug_tick(void)
             render_vblank_work_end();     /* T-172: actual end of required VBlank work */
         }
         state_dump_poll(STATE_DUMP_CTX_GAME);   /* A+B+C+Start: freeze + dump */
+        if(!ending_render_validate_mode(F_ram_0012)){
+            ending_render_error();s_tick_vtimer=vtimer;render_dma_stats_frame_end();return;
+        }
         /* The UI still polls and animates, but no NMI/game timer, RNG, actor,
          * enemy, transition or palette clock advances while the1P ring is up. */
         if(item_ring_single_frozen()) {
@@ -6541,8 +6691,8 @@ void roomrom_debug_tick(void)
          * fired (probe can read it to know the request landed). Used
          * solely by tools/build/probe_boss_bank_dispatch.lua. */
         if (roomrom_debug_probe_flag(ROOMROM_DEBUG_PROBE_BOSS_TRIGGER)) {
-            volatile unsigned char *trig = (volatile unsigned char *)0x00FF73FEUL;
-            volatile unsigned char *ack  = (volatile unsigned char *)0x00FF73FFUL;
+            volatile unsigned char *trig = (volatile unsigned char *)NDBG_ADDRESS(0x00FF73FEUL,NDBG_CONTROL_OFF+6u);
+            volatile unsigned char *ack  = (volatile unsigned char *)NDBG_ADDRESS(0x00FF73FFUL,NDBG_CONTROL_OFF+7u);
             unsigned char req = *trig;
             if (req != 0u) {
                 level_chr_boss_request((roomrom_scene_id_t)req);
@@ -6833,10 +6983,13 @@ void roomrom_debug_tick(void)
                     roomrom_sprites_set_link_pose(PLAYER(0).x,
                                                   ow_scroll_display_link_y(PLAYER(0).y),
                                                   PLAYER(0).face, s_link_frame);
+                /* Ground footprints use this frame's projected/hidden body. */
+                g_enemy_render_last_sat_slot = (unsigned char)
+                    roomrom_sprites_append_ground_shadows(g_enemy_render_last_sat_slot);
                 VDP_updateSprites(80u, DMA_QUEUE);
                 transfer_buf_drain();            /* mode 7/4 fade palettes */
-                if (r==OW_SCROLL_ENTER && s_lvl_enter_only)
-                    circle_open_here();
+                if (r==OW_SCROLL_ENTER && s_lvl_enter_only && !s_cave_entry_cover)
+                    circle_open_here();   /* T-440: not over a covered arrival */
             } else scroll_advance_fixed_point(&h_scroll, &v_scroll);
             set_bg_scroll_with_sprites(h_scroll, v_scroll);
             /* NES Z1 UW: Link is drawn behind door tiles during the
@@ -6962,6 +7115,23 @@ void roomrom_debug_tick(void)
         /* T-255: Remix C is an item button, not NES Select. Keep the raw
          * state for the item/menu handlers; hide it only from the NES
          * mirror below. */
+        /* First-award tutorial uses normal input, movement and collision. */
+        if(game_profile_is_remix() && fairy_action_player(0u)->demo) {
+            FairyAction *a=fairy_action_player(0u);
+            if(F_ram_0012!=5u || F_ram_00EB_R3!=
+               (a->demo==FAIRY_CHARGE?0x39u:0x43u) ||
+               F_ram_00C0 || (F_ram_00AC && !(a->demo==FAIRY_CHARGE &&
+                   g_player_sword[0u].state && F_ram_00AC<0x40u)) || roomrom_pause_is_active() ||
+               cave_fade_is_active() || roomrom_world_transition_is_active()) {
+                fairy_action_cancel(a);
+            } else {
+                const u8 previous=a->demo_previous,bits=fairy_demo_input(a);
+                a->demo_previous=bits;
+                joy=(bits&128u?BUTTON_A:0u)|(bits&4u?BUTTON_DOWN:0u);
+                pressed=(bits&~previous&128u?BUTTON_A:0u)|
+                    (bits&~previous&4u?BUTTON_DOWN:0u);
+            }
+        }
         u16 remix_c_pressed = 0u;
         u16 remix_c_mask = 0u;
         if (!g_debug_session && game_profile_is_remix()) {
@@ -7078,7 +7248,7 @@ void roomrom_debug_tick(void)
          * user's physical Y/Z input pass through to probe verdict
          * capture without flipping move-style / scene / cave. */
         {
-            volatile unsigned char *it_arm = (volatile unsigned char *)0x00FF77F0UL;
+            volatile unsigned char *it_arm = (volatile unsigned char *)NDBG_ADDRESS(0x00FF77F0UL,NDBG_ITEM_OFF);
             if (it_arm[0] == 0x49u && it_arm[1] == 0x54u) {
                 /* In interactive-test mode: no-op X/Y/Mode/scene-chord
                  * handlers. Joypad still polls; probe Lua reads Y/Z
@@ -7292,6 +7462,8 @@ void roomrom_debug_tick(void)
          * A can change $AC; that must not cancel B from the same input. */
         const unsigned char input_was_idle = (F_ram_00AC == 0u);
         link_filter_input();
+        roomrom_combat_fairy_input(0u,(joy&BUTTON_A)!=0u,player_fairy_pad_dir(joy),
+            (unsigned char)(!item_ring_player_browsing(0u) && !roomrom_pause_is_active()));
         if ((F_ram_00F8 & 0x80u) && !roomrom_combat_link_locked()) {
             roomrom_combat_try_swing(PLAYER(0).face, PLAYER(0).x, PLAYER(0).y);
         }
@@ -7606,7 +7778,7 @@ void roomrom_debug_tick(void)
                 }
             }
         } else if (!link_halted && (!item_ring_player_browsing(0u) || F_ram_00C0!=0u)) {
-            player_move_nes_core(joy);
+            player_move_with_fairy(joy);
         }
 
         /* T-251: keep slots 20-25 in the SAT chain when inactive; slot 19
@@ -7650,10 +7822,12 @@ void roomrom_debug_tick(void)
             /* T-056: Link_EndMoveAndAnimate's ladder setup runs after
              * the move (grid truncated), before AnimateLinkBase. */
             if (s_link_dir != LINK_DIR_NONE)
-                F_ram_0098 = link_nes_bit_of(s_link_dir);
+                F_ram_0098 = player_fairy_facing_nes_dir(0u);
             if (s_mode == MODE_WALK && s_move_style == MOVE_STYLE_NES)
                 link_ladder_end_move();
             roomrom_combat_end_move_and_animate();
+            if(game_profile_is_remix() && fairy_action_player(0u)->dash)
+                F_ram_03E4=fairy_action_dash_frame(fairy_action_player(0u));
             /* NES draws Link after AnimateLinkBase (SetUpWalkingSprites):
              * a frame toggled this tick shows now. */
             if (s_mode == MODE_WALK && s_move_style == MOVE_STYLE_NES &&

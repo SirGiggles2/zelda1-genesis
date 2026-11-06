@@ -177,17 +177,21 @@ def frames_tune1(bit: int) -> list[list]:
     raise SystemExit(f"tune1 bit {bit} did not end")
 
 
-def render(frames: list[list]) -> bytearray:
+def render(frames: list[list], *, exact_rate: bool = False) -> bytearray:
     ch = Pulse()
     cur_lo = 0
     per_frame = CPU_HZ / FPS
     per_out = CPU_HZ / OUT_HZ
     pcm = bytearray()
-    for w in frames:
+    for frame, w in enumerate(frames):
         for reg, v in w:
             if reg == "note":
                 lo = emit_note(ch, v)
                 if lo is not None: cur_lo = lo
+            elif reg == "period":
+                cur_lo = v & 0xFF
+                ch.write2(cur_lo)
+                ch.write3((v >> 8) | 8)
             elif reg == "vib":
                 if v >= 0x10:
                     ch.write2((cur_lo - 1) & 0xFF if (v >> 2) & 1 else (cur_lo + 1) & 0xFF)
@@ -195,6 +199,8 @@ def render(frames: list[list]) -> bytearray:
             elif reg == 2: ch.write2(v)
             elif reg == 3: ch.write3(v)
         n = int(round(OUT_HZ / FPS))
+        if exact_rate:
+            n = round((frame + 1) * OUT_HZ / FPS) - round(frame * OUT_HZ / FPS)
         qpoints = {(k * n) // 4: k for k in range(4)}   # 4-step frame counter
         for s in range(n):
             if s in qpoints:

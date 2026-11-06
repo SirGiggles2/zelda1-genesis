@@ -44,6 +44,10 @@ void shared_effect_set_state(unsigned char slot, unsigned char value)
      * emission intent; only its normal fuse progression retains it. */
     if (value != 0x12u && value != 0x13u && value != 0x14u)
         COMBO_RAM->emit[slot - 16u] = 0u;
+    if(value==0u||value==0x11u||value==0x21u) {
+        COMBO_RAM->effect_kind[slot-16u]=0u;
+        COMBO_RAM->pulses[slot-16u]=0u;
+    }
     g_shared_effect[slot - 16u].state = value;
     F_ram_00AC_X2(slot) = value;
 }

@@ -4,6 +4,7 @@
  * Drain provenance: src/oracle/world/trap_runtime.c.
  */
 
+#include "../room/mausoleum.h"
 #include "trap_dispatch.h"
 #include "../../state/player_state.h"
 #include "../../../engine/src/engine_state.h"
@@ -434,6 +435,7 @@ void trap_init_mode_b_enter_cave_bank5(void)
 
 void trap_check_passive_tile_objects(void)
 {
+    if (mausoleum_touch()) return;
     /* drain at trap_runtime.c:140-188. */
     if ((unsigned char)OBJ_GRID_OFFSET(0) != 0u) {
         return;

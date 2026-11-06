@@ -31,6 +31,11 @@ void pause_actions_open(void);
  * its blank cell (row outside the list or column past the text). */
 unsigned short pause_actions_cell(unsigned char nes_row, unsigned char col);
 
+/* T-438: entry i's current label (message/confirm text included) and
+ * whether it is the focused entry (drawn red). Used by the Gauntlet sheet,
+ * which draws the same list in its own box. */
+const char *pause_actions_label(unsigned char i, unsigned char *focused);
+
 /* 1 while the list (not the item grid) has focus. */
 unsigned char pause_actions_list_focused(void);
 /* 1 while a full page (options, music, map) covers the sheet. */

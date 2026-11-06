@@ -24,6 +24,15 @@
  * outlined black square; secret rooms (enterable, not blue) stay black until
  * visited; with the Compass the Triforce room gets a blinking dot.
  * Tables: pause_map_dungeon.inc (tools/gen_pause_map_dungeons.py).
+ *
+ * Ganon's Gauntlet floors (generated 8x8 grid, room = row*16+col) have no
+ * baked art: the map is generated at open from the installed generated
+ * LevelBlock/LevelInfo. Each room on the floor (LevelInfo map mask) is
+ * drawn as the NES room outline: 32 px wall band, floor inside, a 32 px
+ * doorway where NES CalcOpenDoorwayMask says the doorway is open (visited
+ * rooms only, as the NES submenu map). Unvisited rooms get the Map outline
+ * with the Map or Golden Map. Colours: the theme level's dark/bright edge
+ * pair. With the Compass or Golden Compass the shop room carries a rupee.
  */
 #include "pause_map.h"
 #include "inventory_pause_internal.h"
@@ -37,6 +46,7 @@
 #include "../room/room_dispatch.h"
 #include "../dungeon/uw_map_builder.h"
 #include "../world/trap_dispatch.h"
+#include "../gauntlet/gauntlet_runtime.h"
 #include "pause_map_data.inc"
 #include "pause_map_dungeon.inc"
 
@@ -75,6 +85,12 @@
 #define PH_LIVE   2u
 #define PH_CLOSE1 3u
 #define PH_CLOSE2 4u
+#define PH_FADE_OUT 5u
+#define PH_FADE_IN 6u
+#define PH_FADE_CLOSE 7u
+#define PH_FADE_RETURN 8u
+#define FADE_STEPS 7u
+#define PICK_BADGE_SLOT 155u
 
 #define BACKUP_ROWS 24u
 #define LINE_MAX    160u
@@ -96,7 +112,13 @@ typedef struct {
     unsigned short line_tile;                /* tile being drawn, 0 = none */
     unsigned char line_cx, line_cy;          /* its far-view cell */
     unsigned short line_tiles[LINE_MAX];     /* their VRAM tile numbers */
+    /* Gauntlet (appended: t257_map_layout.py field offsets stay valid). */
+    unsigned char gg, gg_floor, gg_wall;     /* generated floor map; colour entries */
+    unsigned char bbox[4];                   /* col0,row0,col1,row1 of the map's rooms */
+    unsigned char gg_cell[64];               /* per cell: GG_ON | GG_VIS | open doorways */
 } MapScratch;
+#define GG_ON  0x80u
+#define GG_VIS 0x40u
 _Static_assert(sizeof(MapScratch) <= GR_MAP_SCRATCH_SIZE, "map scratch fits");
 #define MS ((MapScratch *)(void *)(nes_ram + GR_MAP_SCRATCH_OFF))
 
@@ -168,6 +190,127 @@ static unsigned char outline_piece(unsigned char x, unsigned char y, unsigned ch
     return (unsigned char)(col == 0u ? 3u : col == 2u ? 4u : 8u);
 }
 
+/* ---- Gauntlet generated floor ------------------------------------------ */
+
+/* Close tiles: floor, wall, wall over floor (E/W doorway square row 4),
+ * floor over wall (row 6). Far: 12 tiles per room x doorway shut/open. */
+#define GG_CLOSE_TILES 4u
+#define GG_FAR_TILES   24u
+#define GG_RUPEE_SLOT  163u                  /* 8x16 sprite: arch 163/164 */
+#define GG_GOLD        10u                   /* line 3: $0EE (LINE_CRAM[1]) */
+#define GG_WHITE       14u                   /* line 3: $EEE (LINE_CRAM[5]) */
+
+/* Rupee, 8x16, colours 1 black / GG_GOLD / GG_WHITE (0 transparent). */
+static const unsigned char k_gg_rupee[16][8] = {
+    {0,0,0,1,1,0,0,0}, {0,0,1,10,10,1,0,0}, {0,1,10,14,10,10,1,0}, {0,1,10,14,10,10,1,0},
+    {1,10,14,10,10,10,10,1}, {1,10,14,10,10,10,10,1}, {1,10,14,10,10,10,10,1}, {1,10,14,10,10,10,10,1},
+    {1,10,14,10,10,10,10,1}, {1,10,14,10,10,10,10,1}, {1,10,10,10,10,10,10,1}, {1,10,10,10,10,10,10,1},
+    {0,1,10,10,10,10,1,0}, {0,1,10,10,10,10,1,0}, {0,0,1,10,10,1,0,0}, {0,0,0,1,1,0,0,0}};
+
+/* Doorway bit (up $08 down $04 left $02 right $01) crossing far tile ty*4+tx. */
+static const unsigned char k_gg_far_door[12] = {0u,8u,8u,0u, 2u,0u,0u,1u, 0u,4u,4u,0u};
+
+static unsigned char gg_cell(unsigned char room)
+{
+    return (room < 128u && !(room & 8u)) ? MS->gg_cell[((room >> 4) << 3) | (room & 7u)] : 0u;
+}
+
+/* NES room 256x176: 32 px wall band; doorways N/S x 112..143, E/W y 72..103.
+ * Close square (lx 0..15, ly 0..10) = 16x16 NES pixels. */
+static unsigned char gg_close_kind(unsigned char lx, unsigned char ly, unsigned char doors)
+{
+    if (lx >= 2u && lx <= 13u && ly >= 2u && ly <= 8u) return 0u;
+    if ((lx == 7u || lx == 8u) && ((ly < 2u && (doors & 8u)) || (ly > 8u && (doors & 4u)))) return 0u;
+    if ((lx < 2u && (doors & 2u)) || (lx > 13u && (doors & 1u)))
+        return (unsigned char)(ly == 5u ? 0u : ly == 4u ? 2u : ly == 6u ? 3u : 1u);
+    return 1u;
+}
+
+/* Far pixel (x 0..31, y 0..23) = one 8x8 NES block; rows 22/23 spacer. */
+static unsigned char gg_far_px(unsigned char x, unsigned char y, unsigned char doors)
+{
+    if (y >= 22u) return 1u;
+    if (x >= 4u && x < 28u && y >= 4u && y < 18u) return MS->gg_floor;
+    if (x >= 14u && x < 18u && ((y < 4u && (doors & 8u)) || (y >= 18u && (doors & 4u)))) return MS->gg_floor;
+    if (y >= 9u && y < 13u && ((x < 4u && (doors & 2u)) || (x >= 28u && (doors & 1u)))) return MS->gg_floor;
+    return MS->gg_wall;
+}
+
+static void gg_close_tile(unsigned char kind, unsigned char *t)
+{
+    const unsigned char top = (kind == 0u || kind == 3u) ? MS->gg_floor : MS->gg_wall;
+    const unsigned char bot = (kind == 0u || kind == 2u) ? MS->gg_floor : MS->gg_wall;
+    unsigned char i;
+    for (i = 0u; i < 32u; ++i) {
+        const unsigned char c = i < 16u ? top : bot;
+        t[i] = (unsigned char)((c << 4) | c);
+    }
+}
+
+static unsigned short gg_close_square(unsigned char room, unsigned char lx, unsigned char ly)
+{
+    const unsigned char g = gg_cell(room);
+    if (g & GG_VIS) return MS->close_word[CLOSE_FIRST + gg_close_kind(lx, ly, g)];
+    if ((g & GG_ON) && MS->has_map) {
+        const unsigned char k = outline_piece(lx, ly, 16u, 11u);
+        if (k != 8u) return MS->close_word[CLOSE_FIRST + GG_CLOSE_TILES + k];
+    }
+    return MS->close_word[CLOSE_BLACK];
+}
+
+static unsigned char dg_close_px(unsigned short art, unsigned char square)
+{
+    return (unsigned char)(pause_dg_close_tiles[(pause_dg_c_first[MS->set] + pause_dg_close[art][square]) * 32u] >> 4);
+}
+
+/* Open: room states of the installed floor, and the colours. The theme
+ * level's baked rooms all start with two edge colours (square 0 and 17);
+ * the one filling the room inside is the floor, the other the wall. */
+static void gg_open(void)
+{
+    unsigned short na = 0u, nb = 0u;
+    unsigned char a = 0u, b = 0u, have = 0u, r, c, any = 0u;
+    for (r = 0u; r < 128u; ++r) {
+        const unsigned short art = pause_dg_room[MS->set][r];
+        unsigned char sx, sy;
+        if (art == PAUSE_DG_NONE) continue;
+        if (!have) { a = dg_close_px(art, 0u); b = dg_close_px(art, 17u); have = 1u; }
+        for (sy = 2u; sy <= 8u; ++sy)
+            for (sx = 2u; sx <= 13u; ++sx) {
+                const unsigned char p = dg_close_px(art, (unsigned char)(sy * 16u + sx));
+                na = (unsigned short)(na + (p == a)); nb = (unsigned short)(nb + (p == b));
+            }
+    }
+    MS->gg_floor = na >= nb ? a : b;
+    MS->gg_wall = na >= nb ? b : a;
+    MS->bbox[0] = 7u; MS->bbox[1] = 7u; MS->bbox[2] = 0u; MS->bbox[3] = 0u;
+    for (c = 0u; c < 64u; ++c) {
+        const unsigned char room = (unsigned char)(((c >> 3) << 4) | (c & 7u));
+        unsigned char q, l, src, g = 0u;
+        if (gg_source_room(room, &q, &l, &src)) {
+            const unsigned char col = (unsigned char)(c & 7u), row = (unsigned char)(c >> 3);
+            g = GG_ON;
+            if (uw_map_room_visited(room)) g = (unsigned char)(g | GG_VIS | uw_map_room_doors(room));
+            if (col < MS->bbox[0]) MS->bbox[0] = col;
+            if (row < MS->bbox[1]) MS->bbox[1] = row;
+            if (col > MS->bbox[2]) MS->bbox[2] = col;
+            if (row > MS->bbox[3]) MS->bbox[3] = row;
+            any = 1u;
+        }
+        MS->gg_cell[c] = g;
+    }
+    if (!any) { MS->bbox[0] = 0u; MS->bbox[1] = 0u; }
+}
+
+static void gg_rupee_upload(void)
+{
+    unsigned char t[64], y, x;
+    for (y = 0u; y < 16u; ++y)
+        for (x = 0u; x < 8u; x = (unsigned char)(x + 2u))
+            t[y * 4u + x / 2u] = (unsigned char)((k_gg_rupee[y][x] << 4) | k_gg_rupee[y][x + 1u]);
+    render_chr_upload((unsigned short)(arch_tile(GG_RUPEE_SLOT) * 32u), t, 64u);
+}
+
 /* ---- tiles ----------------------------------------------------------- */
 
 static void head_upload(void)
@@ -182,19 +325,24 @@ static void head_upload(void)
 
 static unsigned short close_count(void)
 {
-    return MS->uw ? pause_dg_c_count[MS->set] : (unsigned short)PAUSE_MAP_CLOSE_TILES;
+    return MS->gg ? (unsigned short)GG_CLOSE_TILES :
+           MS->uw ? pause_dg_c_count[MS->set] : (unsigned short)PAUSE_MAP_CLOSE_TILES;
 }
 
 static void close_upload(void)
 {
     const unsigned short n = close_count();
     unsigned short i;
+    unsigned char gen[32];
     for (i = 0u; i < CLOSE_FIRST; ++i)
         render_chr_upload((unsigned short)(arch_tile(i) * 32u), k_black_tile, 32u);
-    for (i = 0u; i < n; ++i)
+    for (i = 0u; i < n; ++i) {
+        if (MS->gg) gg_close_tile((unsigned char)i, gen);
         render_chr_upload((unsigned short)(arch_tile((unsigned short)(CLOSE_FIRST + i)) * 32u),
+                          MS->gg ? gen :
                           MS->uw ? &pause_dg_close_tiles[(pause_dg_c_first[MS->set] + i) * 32u]
                                  : &pause_map_close_tiles[i * 32u], 32u);
+    }
     if (MS->uw)
         for (i = 0u; i < 8u; ++i)
             render_chr_upload((unsigned short)(arch_tile((unsigned short)(CLOSE_FIRST + n + i)) * 32u),
@@ -222,6 +370,7 @@ static unsigned short close_square(unsigned short wx, unsigned short wy)
     if (!MS->uw)
         return save_game_room_discovered(room)
             ? MS->close_word[CLOSE_FIRST + pause_map_close[ow_art(room)][ly * 16u + lx]] : black;
+    if (MS->gg) return gg_close_square(room, lx, ly);
     {
         const unsigned short id = dg_art(room);
         if (id != PAUSE_DG_NONE && uw_map_room_visited(room))
@@ -260,7 +409,10 @@ static void close_draw_all(void)
             const unsigned char lx = (unsigned char)(wx & 15u);
             unsigned short word = black;
             if ((wx & 63u) == 0u && c) render_vram_open_write(row_addr);   /* ring wrap */
-            if (wx < WORLD_TW && wy < WORLD_TH) {
+            if (MS->gg) {
+                if (wx < WORLD_TW && wy < WORLD_TH)
+                    word = gg_close_square((unsigned char)(rbase + (wx >> 4)), lx, ly);
+            } else if (wx < WORLD_TW && wy < WORLD_TH) {
                 if ((unsigned char)(rbase + (wx >> 4)) != room) {
                     room = (unsigned char)(rbase + (wx >> 4));
                     art = 0; outlined = 0u;
@@ -403,6 +555,52 @@ static void dg_far_build(void)
     }
 }
 
+/* Gauntlet far: as dg_far_build, tiles generated (8 outline pieces, then
+ * the 12 room tiles with their doorway shut / open). */
+static void gg_far_build(void)
+{
+    const unsigned short black = word_for(arch_tile(0u));
+    const unsigned char c0 = MS->bbox[0], r0 = MS->bbox[1];
+    const unsigned char w = (unsigned char)((MS->bbox[2] - c0 + 1u) * 4u);
+    const unsigned char h = (unsigned char)((MS->bbox[3] - r0 + 1u) * 3u);
+    unsigned char t[32], i, y, x;
+    render_chr_upload((unsigned short)(arch_tile(0u) * 32u), k_black_tile, 32u);
+    for (i = 0u; i < 8u; ++i)
+        render_chr_upload((unsigned short)(far_slot(i) * 32u), &pause_dg_outline_far[i * 32u], 32u);
+    for (i = 0u; i < GG_FAR_TILES; ++i) {
+        const unsigned char k = (unsigned char)(i >> 1);
+        const unsigned char doors = (i & 1u) ? 0x0Fu : 0u;
+        for (y = 0u; y < 8u; ++y)
+            for (x = 0u; x < 8u; x = (unsigned char)(x + 2u)) {
+                const unsigned char px = (unsigned char)((k & 3u) * 8u + x), py = (unsigned char)((k >> 2) * 8u + y);
+                t[y * 4u + x / 2u] = (unsigned char)((gg_far_px(px, py, doors) << 4) |
+                                                     gg_far_px((unsigned char)(px + 1u), py, doors));
+            }
+        render_chr_upload((unsigned short)(far_slot((unsigned short)(8u + i)) * 32u), t, 32u);
+    }
+    MS->ox = (unsigned char)((32u - w) / 2u);
+    MS->oy = (unsigned char)((DG_FAR_ROWS - h) / 2u);
+    for (y = 0u; y < DG_FAR_ROWS; ++y) {
+        render_vram_open_write((unsigned short)(PLANE + y * ROW_BYTES + MS->menu_col * 2u));
+        for (x = 0u; x < 32u; ++x) {
+            unsigned short word = black;
+            if (x >= MS->ox && x < MS->ox + w && y >= MS->oy && y < MS->oy + h) {
+                const unsigned char rx = (unsigned char)(x - MS->ox), ry = (unsigned char)(y - MS->oy);
+                const unsigned char g = gg_cell((unsigned char)((r0 + ry / 3u) * 16u + c0 + rx / 4u));
+                const unsigned char tx = (unsigned char)(rx % 4u), ty = (unsigned char)(ry % 3u);
+                const unsigned char k = (unsigned char)(ty * 4u + tx);
+                if (g & GG_VIS) {
+                    word = word_for(far_slot((unsigned short)(8u + k * 2u + ((g & k_gg_far_door[k]) ? 1u : 0u))));
+                } else if ((g & GG_ON) && MS->has_map) {
+                    const unsigned char o = outline_piece(tx, ty, 4u, 3u);
+                    if (o != 8u) word = word_for(far_slot(o));
+                }
+            }
+            VDP_DATA = word;
+        }
+    }
+}
+
 /* ---- staircase pairs (dungeon) -------------------------------------- */
 
 /* Pair i is shown once its passage room and both end rooms are visited
@@ -496,7 +694,8 @@ static void stair_lines(void)
 static unsigned char view_xy(unsigned char room, short px, short py, short *sx, short *sy)
 {
     const short col = (short)(room & 15u), row = (short)((room >> 4) & 7u);
-    if (room >= 0x80u || (MS->uw && dg_art(room) == PAUSE_DG_NONE)) return 0u;
+    if (room >= 0x80u) return 0u;
+    if (MS->uw && (MS->gg ? !(gg_cell(room) & GG_ON) : dg_art(room) == PAUSE_DG_NONE)) return 0u;
     if (MS->zoom == ZOOM_CLOSE) {
         *sx = (short)(col * 128 + px / 2 - MS->cam_x);
         *sy = (short)(row * 88 + py / 2 - MS->cam_y);
@@ -504,8 +703,8 @@ static unsigned char view_xy(unsigned char room, short px, short py, short *sx, 
         *sx = (short)(col * 16 + px / 16);
         *sy = (short)(FAR_TOP * 8 - FAR_VSCROLL + row * 11 + py / 16);
     } else {
-        *sx = (short)(MS->ox * 8 + (col - pause_dg_bbox[MS->set][0]) * 32 + px / 8);
-        *sy = (short)(MS->oy * 8 + (row - pause_dg_bbox[MS->set][1]) * 24 + py / 8);
+        *sx = (short)(MS->ox * 8 + (col - MS->bbox[0]) * 32 + px / 8);
+        *sy = (short)(MS->oy * 8 + (row - MS->bbox[1]) * 24 + py / 8);
     }
     return 1u;
 }
@@ -523,6 +722,42 @@ static unsigned short add_sprite(unsigned short slot, short x, short y, unsigned
     if (x <= -32 || x >= 288 || y <= -32 || y >= 256) return slot;
     render_set_sprite_inline(slot, x, y, size, attr, (unsigned char)(slot + 1u));
     return (unsigned short)(slot + 1u);
+}
+
+/* T-426: far OW occupies arch slots 1..154; badges use 155..162,
+ * below the head at 177. Shared 16x16 plates keep the original font crisp. */
+static void picker_badges_upload(void)
+{
+    unsigned short words[16];
+    unsigned char selected, tile, y;
+    for (selected = 0u; selected < 2u; ++selected)
+        for (tile = 0u; tile < 4u; ++tile) {
+            for (y = 0u; y < 8u; ++y) {
+                unsigned short left = 0x1111u, right = 0x1111u;
+                if (selected) {
+                    if (((tile & 1u) == 0u && y == 0u) || ((tile & 1u) && y == 7u))
+                        left = right = 0x7777u;
+                    else if (tile < 2u) left = 0x7111u;
+                    else right = 0x1117u;
+                }
+                words[y * 2u] = left; words[y * 2u + 1u] = right;
+            }
+            render_chr_upload((unsigned short)(arch_tile(PICK_BADGE_SLOT + selected * 4u + tile) * 32u),
+                              (const unsigned char *)words, 32u);
+        }
+}
+
+/* Fade only the picker; no extra persistent RAM or gameplay timer writes. */
+static void picker_fade(unsigned char amount, unsigned char map)
+{
+    unsigned short colours[64], i;
+    for (i = 0u; i < 64u; ++i) {
+        const unsigned short c = (map && i >= 48u) ? pause_map_cram[i - 48u] : MS->cram[i];
+        colours[i] = (unsigned short)((((c & 0xEu) * amount / FADE_STEPS) & 0xEu) |
+            (((((c >> 4) & 0xEu) * amount / FADE_STEPS) & 0xEu) << 4) |
+            (((((c >> 8) & 0xEu) * amount / FADE_STEPS) & 0xEu) << 8));
+    }
+    render_cram_subrange_upload(0u, colours, 64u);
 }
 
 static void publish(void)
@@ -548,8 +783,13 @@ static void publish(void)
         view_xy(uw_map_triforce_room(F_ram_0010_R), 128, 88, &x, &y))
         slot = add_sprite(slot, (short)(x - 2), (short)(y - 2), RENDER_SPRITE_SIZE(1, 2),
                           RENDER_TILE_ATTR_FULL(RENDER_PAL1, 1, 0, 0, ROOMROM_SUBSCREEN_SPRITE_TILE_BASE + 8u));
+    /* Gauntlet: Compass / Golden Compass shows the shop room's rupee
+     * (gg_shop_room 255 = no shop: view_xy refuses it). */
+    if (MS->gg && MS->has_compass && view_xy(gg_shop_room(), 128, 88, &x, &y))
+        slot = add_sprite(slot, (short)(x - 4), (short)(y - 8), RENDER_SPRITE_SIZE(1, 2),
+                          RENDER_TILE_ATTR_FULL(MAP_PAL, 1, 0, 0, arch_tile(GG_RUPEE_SLOT)));
     /* Staircase pairs: the same letter on both stairs (pause font, PAL0). */
-    if (MS->uw) {
+    if (MS->uw && !MS->gg) {
         unsigned char i;
         for (i = 0u; i < PAUSE_DG_STAIRS; ++i) {
             const unsigned char *p = pause_dg_stairs[MS->set][i];
@@ -563,16 +803,23 @@ static void publish(void)
         }
     }
     /* Flute picker: the level number on each eligible entrance room; the
-     * selected one blinks every 8 frames. */
+     * selected one has a steady white frame. */
     if (MS->pick) {
         unsigned char i;
         for (i = 0u; i < 8u; ++i) {
             if (!((MS->elig >> i) & 1u)) continue;
-            if (i == MS->sel && (MS->frame & 0x08u)) continue;
             if (view_xy(trap_whirlwind_entrance_room(i), 128, 88, &x, &y))
                 slot = add_sprite(slot, (short)(x - 4), (short)(y - 4), RENDER_SPRITE_SIZE(1, 1),
                                   RENDER_TILE_ATTR_FULL(RENDER_PAL0, 1, 0, 0,
                                       inventory_pause_glyph((char)('1' + i), 0u) & 0x7FFu));
+        }
+        /* Glyphs precede plates in SAT, so opaque plates cannot cover text. */
+        for (i = 0u; i < 8u; ++i) {
+            if (!((MS->elig >> i) & 1u)) continue;
+            if (view_xy(trap_whirlwind_entrance_room(i), 128, 88, &x, &y))
+                slot = add_sprite(slot, (short)(x - 8), (short)(y - 8), RENDER_SPRITE_SIZE(2, 2),
+                    RENDER_TILE_ATTR_FULL(MAP_PAL, 1, 0, 0,
+                        arch_tile(PICK_BADGE_SLOT + (i == MS->sel ? 4u : 0u))));
         }
     }
     render_set_sprite_inline(slot, -32, -32, RENDER_SPRITE_SIZE(1, 1), 0u, 0u);
@@ -605,7 +852,7 @@ void pause_map_open(void)
     const unsigned char level = F_ram_0010_R;
     unsigned char i;
     render_cram_read(MS->cram, 64u);
-    render_cram_subrange_upload(0u, k_black_cram, 64u);
+    if (s_flute != FLUTE_REQ) render_cram_subrange_upload(0u, k_black_cram, 64u);
     render_pause_scene_cols(&MS->menu_col, &MS->room_col, &MS->room_row);
     for (i = 0u; i < BACKUP_ROWS; ++i)
         render_vram_read_run((unsigned short)(PLANE + ((MS->room_row + 63u + i) & 63u) * ROW_BYTES +
@@ -625,8 +872,12 @@ void pause_map_open(void)
     }
     MS->has_map = room_has_map();
     MS->has_compass = room_has_compass();
+    MS->gg = (unsigned char)(MS->uw && gg_active());
+    if (MS->gg) gg_open();
+    else if (MS->uw)
+        for (i = 0u; i < 4u; ++i) MS->bbox[i] = pause_dg_bbox[MS->set][i];
     if (MS->uw) {
-        const unsigned char *b = pause_dg_bbox[MS->set];
+        const unsigned char *b = MS->bbox;
         MS->cmin_x = (short)(b[0] * 128); MS->cmax_x = (short)(b[2] * 128 + 128 - 256);
         MS->cmin_y = (short)(b[1] * 88);  MS->cmax_y = (short)(b[3] * 88 + 88 - 224);
         if (MS->cmax_x < MS->cmin_x) MS->cmax_x = MS->cmin_x;
@@ -640,16 +891,19 @@ void pause_map_open(void)
     MS->a_tap = 0u;
     MS->frame = 0u;
     center_on_link();
-    MS->phase = PH_BUILD;
+    MS->phase = MS->pick ? PH_FADE_OUT : PH_BUILD;
     inventory_pause_page_sprites(0u, 0u, 0u);
 }
 
 static void build(void)
 {
     if (MS->zoom == ZOOM_CLOSE) { close_upload(); close_draw_all(); }
+    else if (MS->gg) gg_far_build();
     else if (MS->uw) { dg_far_build(); stair_lines(); }
     else ow_far_build();
+    if (MS->gg) gg_rupee_upload();
     head_upload();
+    if (MS->pick) picker_badges_upload();
 }
 
 static void restore(void)
@@ -692,12 +946,27 @@ unsigned char pause_map_tick(unsigned char joy, unsigned char pressed)
 {
     ++MS->frame;
     switch (MS->phase) {
+    case PH_FADE_OUT:
+        picker_fade((unsigned char)(FADE_STEPS - ++MS->a_tap), 0u);
+        if (MS->a_tap == FADE_STEPS) { MS->a_tap = 0u; MS->phase = PH_BUILD; }
+        return 0u;
+    case PH_FADE_IN:
+        picker_fade(++MS->a_tap, 1u);
+        publish();
+        if (MS->a_tap == FADE_STEPS) { MS->a_tap = 0u; MS->phase = PH_LIVE; }
+        return 0u;
+    case PH_FADE_CLOSE:
+        picker_fade((unsigned char)(FADE_STEPS - ++MS->a_tap), 1u);
+        publish();
+        if (MS->a_tap == FADE_STEPS) { MS->a_tap = 0u; return close_map(); }
+        return 0u;
     case PH_BUILD:                       /* black since the last VBlank */
         build();
         MS->phase = PH_SHOW;
         publish();
         return 0u;
     case PH_SHOW:
+        if (MS->pick) { MS->phase = PH_FADE_IN; publish(); return 0u; }
         render_cram_subrange_upload(0u, MS->cram, 48u);
         render_cram_subrange_upload(48u, MS->uw ? pause_dg_cram[MS->set] : pause_map_cram, 16u);
         MS->phase = PH_LIVE;
@@ -707,7 +976,12 @@ unsigned char pause_map_tick(unsigned char joy, unsigned char pressed)
         MS->phase = PH_CLOSE2;
         inventory_pause_page_sprites(0u, 0u, 0u);
         return 0u;
+    case PH_FADE_RETURN:
+        picker_fade(++MS->a_tap, 0u);
+        inventory_pause_page_sprites(0u, 0u, 0u);
+        return (unsigned char)(MS->a_tap == FADE_STEPS);
     case PH_CLOSE2:
+        if (MS->pick) { MS->phase = PH_FADE_RETURN; MS->a_tap = 0u; return 0u; }
         render_cram_subrange_upload(0u, MS->cram, 64u);
         inventory_pause_page_sprites(0u, 0u, 0u);
         return 1u;
@@ -718,7 +992,9 @@ unsigned char pause_map_tick(unsigned char joy, unsigned char pressed)
         if (pressed & (PAD_A | PAD_C)) {
             trap_whirlwind_set_destination(MS->sel);
             s_flute = FLUTE_DONE;
-            return close_map();
+            MS->a_tap = 0u; MS->phase = PH_FADE_CLOSE;
+            publish();
+            return 0u;
         }
         if (pressed & 0x0Fu) {                    /* next / previous eligible level */
             const unsigned char step = (pressed & (PAD_RIGHT | PAD_DOWN)) ? 1u : 7u;

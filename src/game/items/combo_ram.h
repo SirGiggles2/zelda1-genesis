@@ -33,6 +33,17 @@ typedef struct {
     unsigned short tap[COMBO_PLAYERS]; /* ring taps owed until chord window ends */
     unsigned char blast_slot[COMBO_PLAYERS]; /* reserved shared slot, or zero */
     unsigned char borrowed_arrow; /* collision is a burst, not the real arrow */
+    /* Workbook recipes. Appended to preserve the existing probe ABI. */
+    unsigned char arrow_kind[4], arrow_distance[4];
+    unsigned short arrow_hits[4];
+    unsigned char boom_kind, boom_slot;
+    unsigned short boom_hits;
+    unsigned char effect_kind[2], effect_owner[2], pulses[2];
+    unsigned char remote_kind[4], remote_slot[4], remote_dir[4];
+    unsigned char remote_inv[4], remote_hp[4];
+    unsigned short remote_left[4];
+    unsigned char effects_room, effects_level;
+    unsigned char arrow_slot[4]; /* reservation identity survives a later cast */
 } ComboRam;
 
 _Static_assert(sizeof(ComboRam) <= GR_COMBO_SIZE, "ComboRam fits its native reserve");

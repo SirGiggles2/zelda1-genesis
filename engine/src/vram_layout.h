@@ -206,6 +206,14 @@
 #define ROOMROM_MP_LINK_TILE_BASE 1460u
 #define ROOMROM_MP_LINK_TILES_PER_PLAYER 4u
 #define ROOMROM_MP_LINK_PLAYER_COUNT 3u
+/* T-260: free gameplay bank above the three companion poses (end1472).
+ * Four enlarged 8x16 columns (bomb + 3 clouds), plus contiguous diagonal.
+ * Ends1508, below the VDP tables at1536. Remix-only upload. */
+#define ROOMROM_COMBO_SCALED_TILE_BASE 1472u
+#define ROOMROM_COMBO_SCALED_TILE_COUNT 32u
+#define ROOMROM_COMBO_DIAGONAL_TILE_BASE 1504u
+#define ROOMROM_COMBO_DIAGONAL_TILE_COUNT 4u
+_Static_assert(ROOMROM_COMBO_DIAGONAL_TILE_BASE+4u<=1536u,"combo art below tables");
 #define ROOMROM_MP_LINK_TILE_COUNT \
     (ROOMROM_MP_LINK_TILES_PER_PLAYER * ROOMROM_MP_LINK_PLAYER_COUNT)
 /* T-160: NES fireball $44/$45 with OAM sub-pal 3 uses PAL1[13..15]. */

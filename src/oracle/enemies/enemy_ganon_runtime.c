@@ -1,3 +1,5 @@
+#include "../../game/gauntlet/gauntlet_runtime.h"
+#include "../../game/combat/collision_dispatch.h"
 /* Phase 8 Task 8.10 — Ganon drain.
  *
  * NES source: reference/aldonunez/Z_04.asm
@@ -540,9 +542,19 @@ static void ganon_check_collisions(unsigned int slot, unsigned char weapons)
         return;
     }
 
-    /* Brown Ganon (state != 0): only silver arrow can hurt. */
+    /* T433 explicit Redux extension: contacting Master Sword can finish
+     * brown Ganon through the same death tail as Silver Arrows. A sword
+     * context never borrows another player's slot18 projectile bank. */
+    if ((weapons & 1u) && ((game_profile_is_remix() && F_ram_0657_R == 4u) ||
+                           gg_ganon_sword_finish())) {
+        GANON_COLLISION_06 = 0u;
+        collision_check_monster_sword_contact(slot, 13u);
+        if (GANON_COLLISION_06 != 0u) goto finishing_hit;
+    }
+    /* Brown Ganon: Silver Arrows remain valid for every sword tier. */
     if ((weapons & 2u) == 0u) return;
-    if (GANON_INV_ARROW != 0x02u) {
+    /* Remix Gauntlet light arrow (InvArrow 3) is the silver upgrade. */
+    if (GANON_INV_ARROW != 0x02u && !(GANON_INV_ARROW == 0x03u && game_profile_is_remix())) {
         return;
     }
     GANON_COLLISION_06 = 0x00u;
@@ -557,6 +569,7 @@ static void ganon_check_collisions(unsigned int slot, unsigned char weapons)
     }
 
     /* Arrow hit → start dying phase. */
+finishing_hit:
     GANON_OBJ_PHASE(slot) = (unsigned char)(GANON_OBJ_PHASE(slot) + 1u);
     ENEMY_HIT_REACTION(slot) = 0x28u;
     GANON_OBJ_CLOUD_DIST(slot) = 0x08u;

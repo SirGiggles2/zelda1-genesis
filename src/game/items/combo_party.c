@@ -10,6 +10,7 @@
 #include "combo_input.h"
 #include "combo_recipes.h"
 #include "combo_ram.h"
+#include "combo_effects.h"
 #include "../../abi/platform_abi.h"
 #include "../../state/input_state.h"
 #include "../../state/loadout.h"
@@ -32,6 +33,7 @@ void combo_party_reset_all(void)
     unsigned char i;
     combo_input_reset_all();
     for (i = 0u; i < COMBO_PLAYERS; ++i) {
+        combo_remote_cancel(i);
         CR->fire[i] = 0u;
         CR->tap[i] = 0u;
         if (!loadout_ring_visible(&g_item_rings[i])) loadout_ring_reset(&g_item_rings[i]);
@@ -42,6 +44,7 @@ void combo_party_filter(unsigned char player_count)
 {
     unsigned char p;
     if (!game_profile_is_remix()) return;
+    combo_effects_scene();
     combo_input_set_masks(PAD_B, PAD_C, PAD_X);
     if (F_ram_00EB_N3 != CR->party_room || F_ram_0010_N2 != CR->party_level) {
         CR->party_room = F_ram_00EB_N3;
@@ -55,6 +58,10 @@ void combo_party_filter(unsigned char player_count)
         ComboInputOut out;
         unsigned short ordinary = pressed;
         CR->fire[p] = 0u;
+        if(combo_remote_filter(p)) {
+            combo_input_reset(p);CR->tap[p]=0u;
+            loadout_ring_reset(&g_item_rings[p]);continue;
+        }
         if (loadout_ring_visible(&g_item_rings[p]) || (raw & (PAD_Y | PAD_Z | 0x80u))) {
             combo_input_reset(p);
             CR->tap[p] = 0u;

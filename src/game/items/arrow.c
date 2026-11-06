@@ -9,6 +9,9 @@
 #include "../../state/game_profile.h"
 #include "bomb.h"                          /* T-260 roomrom_bomb_blast_at */
 #include "combo_ram.h"                     /* T-260 explosive arrow state */
+#include "combo_effects.h"
+#include "combo_art.h"
+#include "../../state/player_ram.h"
 
 /* T-116: Link's arrow as the NES object in slot $12.
  *
@@ -146,6 +149,7 @@ static void arrow_explosive_tick(unsigned char player)
 static void arrow_spawn(void)
 {
     unsigned char d;
+    COMBO_RAM->arrow_kind[g_cur_player&3u]=0u;
     F_ram_0603 |= 0x02u;                    /* PlayEffect $02 (arrow) */
     /* WieldWeapon($10). */
     AR_STATE = 0x10u;
@@ -157,6 +161,8 @@ static void arrow_spawn(void)
     AR_Y = (unsigned char)(F_ram_0084 + ((d & 0x04u) ? 0x10u : (d & 0x08u) ? 0xF0u : 0u));
     if (d & 0x0Cu) AR_X = (unsigned char)(AR_X + 3u);
 }
+
+void combo_arrow_spawn_prepaid(void) { arrow_spawn(); }
 
 unsigned char roomrom_arrow_active(void)
 {
@@ -172,6 +178,27 @@ static void draw_arrow_nes(unsigned char frame, unsigned char attr, unsigned cha
     unsigned char y = (unsigned char)(AR_Y + k_off_y[ridx]);
     unsigned char tile = draw_item_frame_tile(2u, frame);
     unsigned char wide = (tile >= 0x7Cu) ? 1u : 0u;
+    if(combo_arrow_kind(g_cur_player)==COMBO_FREEZE_ARROW&&frame!=2u) {
+        tile=draw_item_frame_tile(0x1Du,(unsigned char)((F_ram_0015_N2>>1)&1u));wide=0u;
+    }
+    if(combo_arrow_kind(g_cur_player)==COMBO_FIRE_ARROW&&frame!=2u)attr=(unsigned char)((attr&0xFCu)|2u);
+    if(combo_arrow_kind(g_cur_player)==COMBO_REMOTE_ARROW&&frame!=2u) {
+        /* T-425: rotate within one 16x16 cell. NES launch offsets place
+         * cardinal art differently; steering must not move its pivot.
+         * NES source: Z_07.asm:OffsetAndDrawArrow (ordinary path below).
+         * Drained C: draw_arrow_nes / roomrom_arrow_update_for_player.
+         * Coverage: all eight remote headings; no NES remote counterpart.
+         * Stance: EXTEND, preserving movement and the user's diagonal art.
+         * Source pixels: vertical shaft x4, horizontal shaft y7. */
+        if((AR_DIR&3u)&&(AR_DIR&12u)) {
+            unsigned char flip=(unsigned char)(((AR_DIR&2u)?0x40u:0u)|((AR_DIR&4u)?0x80u:0u));
+            roomrom_sprites_set_arrow_nes(AR_X,AR_Y,1u,
+                enemy_render_item_sat(COMBO_DIAGONAL_NES_TILE,(unsigned char)((F_ram_0659_N-1u)|flip)));
+            return;
+        }
+        x = AR_X;                              /* narrow adds X+4 below */
+        y = (unsigned char)(AR_Y + (wide ? 1u : 0u));
+    }
     if ((AR_STATE & 0xF0u) == 0x20u) attr = 0x01u;   /* spark: palette row 5 */
     if (!wide) x = (unsigned char)(x + 4u);            /* narrow item: X+4 */
     roomrom_sprites_set_arrow_nes((short)x, (short)y, wide,
@@ -181,6 +208,7 @@ static void draw_arrow_nes(unsigned char frame, unsigned char attr, unsigned cha
 void roomrom_arrow_update_for_player(unsigned char player)
 {
     unsigned char st;
+    combo_arrow_tick(player);
     if (s_explode[player & (ARROW_PLAYERS - 1u)]) arrow_explosive_tick(player);
     st = AR_STATE;
     unsigned char hi = (unsigned char)(st & 0xF0u);
@@ -196,6 +224,11 @@ void roomrom_arrow_update_for_player(unsigned char player)
     if (hi == 0x10u) {
         unsigned char d = AR_DIR;
         unsigned char blocked = 0u;
+        if(combo_remote_move(player,AR)) {
+            ridx=rdir_index(AR_DIR);attr=(unsigned char)(k_attr[ridx]+F_ram_0659_N-1u);
+            if(AR_DIR==2u)attr|=0x40u;
+            draw_arrow_nes(k_frame[ridx],attr,ridx);return;
+        }
         F_ram_000E_R = 0u;
         if (d & 0x03u) {
             F_ram_000F_R2 = d;
@@ -209,7 +242,8 @@ void roomrom_arrow_update_for_player(unsigned char player)
             if (F_ram_000E_R & 0x80u) blocked = 1u;
         }
         if (!blocked) {
-            /* DrawArrow: left flips; attr = base + InvArrow - 1. */
+            /* DrawArrow: left flips; attr = base + InvArrow - 1 (light
+             * arrow InvArrow 3 -> sub-pal 2; ART HOOK item_light_arrow()). */
             ridx = rdir_index(d);
             attr = (unsigned char)(k_attr[ridx] + F_ram_0659_N - 1u);
             if (d == 0x02u) attr = (unsigned char)(attr | 0x40u);

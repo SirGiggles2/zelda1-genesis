@@ -1,4 +1,6 @@
+#include "game_profile.h"
 #include "bg_palette.h"
+#include "../room/mausoleum.h"
 #include "render_abi.h"
 #include "platform_abi.h"
 #include "../../state/player_state.h"   /* T-251: g_player_count */
@@ -105,6 +107,19 @@ void roomrom_bg_palette_load_sprite_only(const unsigned char *palram32)
         pal2[1] = roomrom_bg_palette_nes_to_cram(palram32[16 + 5]);   /* $3F15 */
         pal2[2] = roomrom_bg_palette_nes_to_cram(palram32[16 + 6]);   /* $3F16 */
         pal2[3] = roomrom_bg_palette_nes_to_cram(palram32[16 + 7]);   /* $3F17 */
+        /* T263 approved foot circle gray; reserve black[4] for item rings. */
+        if (game_profile_is_remix()) {
+            pal2[5] = 0x0222u;
+            /* Approved charge-only artwork uses free high palette entries. */
+            pal2[6] = 0x04CEu; /* warm gold */
+            pal2[7] = 0x0AEEu; /* ivory */
+            pal2[8] = 0x0EEEu; /* white glint */
+            /* T433 supplied Master Sword colors, quantized to Genesis CRAM. */
+            pal2[9] = 0x0A22u; /* deep blue */
+            pal2[10] = 0x0E88u; /* lavender */
+            pal2[11] = 0x02AEu; /* gold */
+            pal2[12] = 0x0EEEu; /* white blade */
+        }
         render_load_palette(2u, pal2);
     }
 
@@ -123,6 +138,12 @@ void roomrom_bg_palette_load_sprite_only(const unsigned char *palram32)
         pal3[RED_RUPEE_PAL_SHADE] = roomrom_bg_palette_nes_to_cram(RED_RUPEE_NES_SHADE);
         pal3[RED_RUPEE_PAL_BODY] = roomrom_bg_palette_nes_to_cram(RED_RUPEE_NES_BODY);
         pal3[RED_RUPEE_PAL_LIGHT] = roomrom_bg_palette_nes_to_cram(RED_RUPEE_NES_LIGHT);
+        /* T424 native fire ramp: independent of room/enemy palettes.
+         * Entries6..8 are unused by NES art, rupees and identity colors. */
+        pal3[6] = 0x000Eu; /* vivid red */
+        pal3[7] = 0x006Eu; /* orange */
+        pal3[8] = 0x0EEEu; /* white-hot core */
+        mausoleum_palette(pal3);
         render_load_palette(3u, pal3);
     }
 

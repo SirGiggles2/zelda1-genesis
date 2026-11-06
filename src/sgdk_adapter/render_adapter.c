@@ -479,6 +479,7 @@ void render_plane_defer_flush(void)
     for (i = 0u; i < s_pd_count; ++i) plane_word_now(s_pd_addr[i], s_pd_word[i]);
     s_pd_count = 0u;
     startup_triangle_flush();
+    render_scene_handoff_vblank();
 }
 
 void render_plane_defer(unsigned char on)

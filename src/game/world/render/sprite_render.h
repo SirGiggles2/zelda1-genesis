@@ -37,6 +37,8 @@ void roomrom_sprites_upload_chr(void);    /* one-shot at boot (persistent + item
  * scene change clobbers level_chr_swap output. Boot calls _persistent +
  * _items; scene_load calls _items only. */
 void roomrom_sprites_upload_persistent_chr(void);
+/* Optional MD Remix player footprints, after gameplay sprite admission. */
+unsigned short roomrom_sprites_append_ground_shadows(unsigned short first);
 void roomrom_sprites_upload_items_chr(void);
 /* Item atlas variant resident in VRAM (0 original, 1 Redux). */
 unsigned char roomrom_sprites_item_chr_variant(void);
@@ -197,5 +199,8 @@ void roomrom_sprites_set_fairy_spark(unsigned char slot,
                                      short x, short y,
                                      unsigned char frame_index,
                                      unsigned char link_to);
+
+/* T433: HUD uses the final-tier silhouette through the native renderer. */
+void roomrom_sprites_set_hud_sword(short x,short y,unsigned short attr);
 
 #endif

@@ -101,6 +101,9 @@ void uw_door_state_update(void);
 void uw_door_state_set_entering(unsigned char nes_dir);
 /* TriggerOpenDoor for a direction bit (bombable wall hit). */
 void uw_door_state_trigger_open(unsigned char dir_bit);
+/* Dynamite (Remix Gauntlet): open any door slot a blast touches. Returns 1
+ * when an open command was issued. */
+unsigned char uw_door_state_dynamite_open(unsigned char dir_bit);
 /* Re-lay all door faces after the plane is repainted. */
 void uw_door_state_layout_all(void);
 /* T-314: stage the destination room's door faces during the scroll. */

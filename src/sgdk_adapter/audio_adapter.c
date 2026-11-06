@@ -10,6 +10,7 @@
 
 #include "audio_adapter.h"
 #include "sfx_pcm.h"
+#include "../../data/audio/sfx_pcm_remix_recorder.h"
 #include "../../data/audio/sfx_pcm_tunes.h"   /* NES square tunes: Tune0/Tune1 */
 #include "../../data/audio/sfx_pcm_noise.h"   /* NES noise effects: sword/arrow/flame/bomb/sea */
 #include "../../data/audio/sfx_pcm_stairs.h"  /* NES cave stairs SFX (#8 / XGM id 71), synth */
@@ -18,11 +19,13 @@
 #include "../../data/audio_music/uw_theme_xgm.h"
 #include "../../data/audio_music/uw_theme_cyberdeous_xgm.h"
 extern const unsigned char post_ganon_lullaby_xgm[];
+#include "../../data/audio_music/master_sword_fanfare_xgm.h"
 #include "../game/options/options_consumer.h"
 #include "../game/options/options_state.h"
 #include "../game/options/options_runtime.h"
 #include "../state/game_profile.h"
 #include "redux_music.h"
+#include "../game/gauntlet/gauntlet_runtime.h"
 #include <z80_ctrl.h>
 #include <snd/sound.h>
 #include <snd/xgm.h>
@@ -70,6 +73,9 @@ static volatile u8 * const music_song_req_ptr = &audio_music_state[0x01];
 
 #define SONG_OW_BITMAP  0x01u
 #define SONG_UW_BITMAP  0x40u
+/* T-315 Remix fanfare: native id outside the NES song bitmaps/$03, so no
+ * SongRequest mailbox or xgm_blob_for_song lookup can select it. */
+#define SONG_MASTER_SWORD 0x0Bu
 
 #ifdef ZELDA_LOCAL_MUSIC
 /* Your own VGMs (tools/converter/local_music.py, build.py --music): a song
@@ -108,6 +114,56 @@ const char *audio_music_choice_name(unsigned char track)
     return names[track < OPTIONS_MUSIC_TRACK_COUNT ? track : 0u];
 }
 
+#define AREA_CHOICE_LAST 16u   /* audio_music_choice_name 1..16 */
+#ifdef ZELDA_NES_MUSIC
+/* n-th looping NES-port song (one-shot jingles would end in silence). */
+static const local_song_t *area_nes_song(unsigned char n)
+{
+    for (u8 i = 0; i < nes_music_count; i++)
+        if (nes_music[i].looping && n-- == 0u) return &nes_music[i];
+    return 0;
+}
+#endif
+
+unsigned char audio_area_song_count(void)
+{
+    unsigned char n = AREA_CHOICE_LAST;
+#ifdef ZELDA_NES_MUSIC
+    while (area_nes_song((unsigned char)(n - AREA_CHOICE_LAST))) ++n;
+#endif
+    return n;
+}
+
+const char *audio_area_song_name(unsigned char track)
+{
+    if (track >= 1u && track <= AREA_CHOICE_LAST) return audio_music_choice_name(track);
+#ifdef ZELDA_NES_MUSIC
+    if (track > AREA_CHOICE_LAST) {
+        const local_song_t *e = area_nes_song((unsigned char)(track - AREA_CHOICE_LAST - 1u));
+        if (e) switch (e->song) {
+        case 0x01u: return "NES OVERWORLD";
+        case 0x10u: return "NES ENDING";
+        case 0x20u: return "NES LEVEL NINE";
+        case 0x80u: return "NES TITLE";
+        default: return "NES MUSIC";
+        }
+    }
+#endif
+    return "";
+}
+
+unsigned char audio_area_nes_track(unsigned char song)
+{
+#ifdef ZELDA_NES_MUSIC
+    const local_song_t *e;
+    for (u8 n = 0; (e = area_nes_song(n)); n++)
+        if (e->song == song) return (unsigned char)(AREA_CHOICE_LAST + 1u + n);
+#else
+    (void)song;
+#endif
+    return 0u;
+}
+
 static unsigned char music_choice_for_song(unsigned char song)
 {
     if (!game_profile_is_remix() || !song || song==0x80u) return 0u;
@@ -115,8 +171,12 @@ static unsigned char music_choice_for_song(unsigned char song)
         unsigned char choice=options_music_get(1u);
         return choice==4u ? 4u : 1u;
     }
-    if (song==0x40u || song==0x20u)
+    if (song==0x40u || song==0x20u) {
+        /* Gauntlet pause-menu song (0 outside a run). */
+        unsigned char gg=gg_music_track();
+        if (gg) return gg;
         return options_dungeon_music_track(F_ram_0010);
+    }
     return 0u;
 }
 
@@ -133,6 +193,12 @@ static const u8 *xgm_blob_for_song(unsigned char song)
         if (choice == 3u) return uw_theme_cyberdeous_xgm;
         if (choice >= 4u && choice <= 15u) return redux_music[choice-4u].xgm;
         if (choice == 16u) return post_ganon_lullaby_xgm;
+#ifdef ZELDA_NES_MUSIC
+        if (choice > AREA_CHOICE_LAST) {
+            const local_song_t *e = area_nes_song((unsigned char)(choice - AREA_CHOICE_LAST - 1u));
+            if (e) return e->xgm;
+        }
+#endif
     }
     if (song == 0x03u) return post_ganon_lullaby_xgm;
 #ifdef ZELDA_LOCAL_MUSIC
@@ -187,6 +253,8 @@ void audio_xgm_init(void)
     for (u8 i = 0; i < SFX_PCM_TUNE_COUNT; i++)
         XGM_setPCM((u8)(SFX_PCM_TUNE_FIRST_ID + i), sfx_pcm_tune_data[i],
                    sfx_pcm_tune_len[i]);
+    XGM_setPCM(SFX_PCM_REMIX_RECORDER_ID, sfx_pcm_remix_recorder,
+               sfx_pcm_remix_recorder_len);
 }
 
 /* T-127: play PCM `id` on XGM PCM channel `ch` (1..4) with priority `prio`
@@ -324,13 +392,58 @@ void audio_music_play(unsigned char song)
     music_play(song);
 }
 
+/* Gauntlet pause-menu song change: a dungeon stream that owns XGM restarts
+ * on the newly resolved blob (audio_music_play compares blobs). Event tunes
+ * keep playing; their resume re-resolves the dungeon song when they end. */
+void audio_music_refresh_area(void)
+{
+    if (*xgm_owns_chip_ptr &&
+        (s_current_xgm_song == SONG_UW_BITMAP || s_current_xgm_song == 0x20u))
+        audio_music_play(s_current_xgm_song);
+}
+
+/* T-315 Remix Master Sword reveal. Source: custom cue, no NES song.
+ * Drained C: audio_music_play's item/Triforce one-shot continuation.
+ * Coverage: Remix event music only. Stance: EXTEND that continuation.
+ * Resume target: the area stream that owns XGM (OW/UW/L9/post-Ganon
+ * Lullaby), or the area a playing pickup jingle was already going to
+ * resume. audio_tick_vblank counts MASTER_SWORD_FANFARE_FRAMES (the full
+ * stream incl. release tail) and resumes only in normal play (mode $05);
+ * an area/silence request meanwhile cancels the continuation as for a
+ * pickup. A pickup started during the fanfare keeps this resume target. */
+void audio_music_play_master_sword(void)
+{
+    u8 resume = 0u;
+    if (*xgm_owns_chip_ptr) {
+        u8 cur = s_current_xgm_song;
+        if (cur == SONG_OW_BITMAP || cur == SONG_UW_BITMAP || cur == 0x20u || cur == 0x03u)
+            resume = cur;
+        else if (cur == 0x08u || cur == 0x04u || cur == SONG_MASTER_SWORD)
+            resume = s_resume_xgm_song;
+    }
+    if (!xgm_initialized) audio_xgm_init();
+    s_music_loop_target = 0u;
+    audio_music_state[0x2Bu] = 0u;
+    *music_song_ptr = SONG_MASTER_SWORD;
+    *music_song_req_ptr = 0u;
+    if (audio_native_ram_base) audio_native_ram_base[0x0609u] = SONG_MASTER_SWORD;
+    *xgm_owns_chip_ptr = 1u;          /* gate legacy music_tick BEFORE Z80 starts */
+    XGM_startPlay(master_sword_fanfare_xgm);
+    s_current_xgm_song = SONG_MASTER_SWORD;
+    s_current_xgm_blob = master_sword_fanfare_xgm;
+    s_resume_xgm_song = resume;
+    s_nes_song_frames = MASTER_SWORD_FANFARE_FRAMES;
+}
+
 /* T-272: all compiled versions are independently playable, including
  * built-in arrangements that generated NES/local routing can override.
  * Order: three arrangements, the twelve Redux bank tracks (saved choice
- * IDs 4..15), the custom Lullaby (choice 16), then the NES port. */
+ * IDs 4..15), the custom Lullaby (choice 16), the T-315 Master Sword
+ * fanfare (sound test only, no music choice), then the NES port. */
 #define SOUND_TEST_REDUX_FIRST 3u
 #define SOUND_TEST_LULLABY (SOUND_TEST_REDUX_FIRST+12u)
-#define SOUND_TEST_FIXED (SOUND_TEST_LULLABY+1u)
+#define SOUND_TEST_MASTER_SWORD (SOUND_TEST_LULLABY+1u)
+#define SOUND_TEST_FIXED (SOUND_TEST_MASTER_SWORD+1u)
 static const char *sound_test_song_name(unsigned char song) {
     switch (song) {
     case 0x80u: return "TITLE";
@@ -366,6 +479,7 @@ static const u8 *sound_test_blob(unsigned char index,unsigned char *song,const c
         return redux_music[index-SOUND_TEST_REDUX_FIRST].xgm;
     }
     if (index==SOUND_TEST_LULLABY) { *song=0x03u; *source="CUSTOM"; return post_ganon_lullaby_xgm; }
+    if (index==SOUND_TEST_MASTER_SWORD) { *song=SONG_MASTER_SWORD; *source="CUSTOM"; return master_sword_fanfare_xgm; }
     index-=SOUND_TEST_FIXED;
 #ifdef ZELDA_NES_MUSIC
     if (index<nes_music_count) { *song=nes_music[index].song; *source="NES PORT"; return nes_music[index].xgm; }
@@ -382,6 +496,7 @@ const char *audio_sound_test_name(unsigned char index) {
     if (index==0u) return "OVERWORLD ARRANGEMENT";
     if (index==1u) return "DUNGEON ARRANGEMENT";
     if (index==2u) return "DUNGEON REMIX";
+    if (index==SOUND_TEST_MASTER_SWORD) return "MASTER SWORD";
     /* Redux and Lullaby share the saved Music-choice labels. */
     if (index<SOUND_TEST_FIXED)
         return audio_music_choice_name((unsigned char)(index-SOUND_TEST_REDUX_FIRST+4u));

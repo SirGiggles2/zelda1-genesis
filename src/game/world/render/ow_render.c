@@ -1,4 +1,6 @@
+#include "../../room/mausoleum.h"
 #include "ow_render.h"
+#include "../../cave/cave_dispatch.h"
 #include "redux_chr.h"
 #include "../../../state/game_profile.h"
 #include "../../../state/save_game.h"
@@ -830,6 +832,18 @@ static void compute_metatile_col(unsigned char room_id,
             raw[1][tr]      = tile_tr;
             raw[1][tr + 1u] = tile_br;
         }
+        if (!col_dirs_override && mausoleum_room(room_id)) {
+            for (unsigned char half=0u; half<2u; ++half) {
+                for (unsigned char dy=0u; dy<2u; ++dy) {
+                    unsigned char tr=(unsigned char)(row*2u+dy), tile;
+                    unsigned short word;
+                    if (!mausoleum_tile(src_tc+half,tr,&tile,&word)) continue;
+                    raw[half][tr]=tile;
+                    (half ? col1 : col0)[tr]=word ? word : tile_word(tile,inner_pal);
+                }
+            }
+            primary_for_walk=raw[0][row*2u];
+        }
         walk[row] = ow_walkable_primary(primary_for_walk);
     }
 }
@@ -910,6 +924,7 @@ static void render_one_metatile_col(unsigned char room_id,
                                     unsigned char dst_row_base,
                                     const unsigned char *col_dirs_override)
 {
+    if (!col_dirs_override && mausoleum_room(room_id)) mausoleum_load_art();
     if (s_raw_tile_capture_active) s_fill_room=room_id;
     unsigned short col0[ROOMROM_ROOM_ROWS];
     unsigned short col1[ROOMROM_ROOM_ROWS];
@@ -938,6 +953,7 @@ static void render_one_metatile_col(unsigned char room_id,
 void roomrom_ow_room_render_prepare(unsigned char room_id, unsigned char max_cols)
 {
     if (s_ow_prep_room != room_id) {
+        if (mausoleum_room(room_id)) mausoleum_load_art();
         s_ow_prep_room = room_id;
         s_cave_prep_id = 0xFFu;
         s_prep_cols = 0u;
@@ -1037,7 +1053,21 @@ unsigned char roomrom_ow_room_render_set_tile(unsigned char tile_col,
     dst_col = s_act_dst_col[tile_col >> 1];
     saved_plane = s_target_plane;
     s_target_plane = s_act_plane;
-    write_tile_at(tile_col, tile_row,
+    unsigned char special_tile;
+    unsigned short special_word;
+    if (s_act_cave && cave_current_id() == CAVE_ID_MAUSOLEUM &&
+        (special_word = mausoleum_emblem_word(tile_col, tile_row)) != 0u) {
+        unsigned short x=(unsigned short)((dst_col<<1)|(tile_col&1u));
+        unsigned short y=wrapped_plane_row(s_act_row_base+tile_row+ROOMROM_ROOM_FIRST_ROW);
+        if (s_target_plane) render_set_plane_b_word(x,y,special_word);
+        else render_set_plane_a_word(x,y,special_word);
+    } else if (!s_act_cave && mausoleum_room(F_ram_00EB) &&
+        mausoleum_tile(tile_col,tile_row,&special_tile,&special_word) && special_word) {
+        unsigned short x=(unsigned short)((dst_col<<1)|(tile_col&1u));
+        unsigned short y=wrapped_plane_row(s_act_row_base+tile_row+ROOMROM_ROOM_FIRST_ROW);
+        if (s_target_plane) render_set_plane_b_word(x,y,special_word);
+        else render_set_plane_a_word(x,y,special_word);
+    } else write_tile_at(tile_col, tile_row,
                   (unsigned char)((dst_col << 1) | (tile_col & 1u)), tile_row,
                   s_act_row_base, raw_tile, s_act_outer, s_act_inner);
     s_target_plane = saved_plane;
@@ -1138,6 +1168,30 @@ void roomrom_cave_room_render_prepare(unsigned char cave_id,
         compute_metatile_col(CAVE_PALETTE_ROOM_ID, col, layout, col0, col1,
                              s_prep_raw[col], s_prep_walk[col],
                              &s_prep_outer, &s_prep_inner);
+        if (cave_id == CAVE_ID_MAUSOLEUM) {
+            /* The whole arena interior is floor. Preserve the outer wall and
+             * the source cave's bottom entrance/exit opening. */
+            if (col >= 1u && col < 15u) {
+                for (unsigned char square = 1u; square < 10u; ++square) {
+                    const unsigned char row = (unsigned char)(square * 2u);
+                    s_prep_raw[col][0][row] = 0x24u;
+                    s_prep_raw[col][0][row + 1u] = 0x24u;
+                    s_prep_raw[col][1][row] = 0x24u;
+                    s_prep_raw[col][1][row + 1u] = 0x24u;
+                    s_prep_walk[col][square] = ow_walkable_primary(0x24u);
+                    col0[row] = tile_word(0x24u, 2u);
+                    col0[row + 1u] = tile_word(0x24u, 2u);
+                    col1[row] = tile_word(0x24u, 2u);
+                    col1[row + 1u] = tile_word(0x24u, 2u);
+                }
+            }
+            for (unsigned char row = 0u; row < ROOMROM_ROOM_ROWS; ++row) {
+                const unsigned short left = mausoleum_emblem_word(col * 2u, row);
+                const unsigned short right = mausoleum_emblem_word(col * 2u + 1u, row);
+                if (left) col0[row] = left;
+                if (right) col1[row] = right;
+            }
+        }
         prep_store_col(col, col0, col1);
         ++s_prep_cols;
     }
@@ -1230,7 +1284,8 @@ void roomrom_ow_room_render_mark_stable(void)
  *   off 3:    rows (22)
  *   off 4..:  raw tile bytes, column-major: cache[col*22 + row]
  * Total: 4 + 704 = 708 bytes. */
-#define ROOMROM_OW_RAW_TILE_PROBE_BASE 0x00FF7400UL
+#include "../../../state/native_debug_layout.h"
+#define ROOMROM_OW_RAW_TILE_PROBE_BASE NDBG_ADDRESS(0x00FF7400UL,NDBG_OW_TILES_OFF)
 
 void roomrom_ow_room_render_publish_cache(void)
 {

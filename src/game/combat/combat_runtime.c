@@ -2,6 +2,8 @@
  * through render_cram_subrange_upload(). */
 #include "combat_runtime.h"
 #include "sword_runtime.h"
+#include "../player/fairy_abilities.h"
+#include "../../state/game_profile.h"
 #include "../world/render/sprite_render.h"
 #include "../world/render/sprite_slots.h"
 #include "../world/bg_palette.h"  /* Phase 12.2 promoted */
@@ -334,6 +336,7 @@ void roomrom_combat_try_player_swing(unsigned char player)
 {
     PlayerSwordState *sw;
     if (player >= 4u) return;
+    if (game_profile_is_remix() && fairy_action_sword_out(fairy_action_player(player))) return;
     sw = &g_player_sword[player];
     if (F_ram_0657 == 0u || L_STATE != 0u ||
         sword_blocked_by_bubble() != 0u || sw->state != 0u) return;
@@ -451,6 +454,27 @@ static void clear_player_sword(unsigned char player)
     if (player == 0u) roomrom_sprites_clear_sword();
     else roomrom_sprites_set_mp_sword(player, -32, -32, 0u, 0u);
 }
+void roomrom_combat_fairy_input(unsigned char player,unsigned char sword,
+    unsigned char direction,unsigned char admitted)
+{
+    FairyAction *a;
+    unsigned char owned;
+    if(player>=4u)return;
+    a=fairy_action_player(player);owned=fairy_action_sword_out(a);
+    if(!game_profile_is_remix())return;
+    if(!admitted || sword_blocked_by_bubble() || !F_ram_0657 ||
+       F_ram_00C0 || (L_STATE && (owned || !g_player_sword[player].state))) {
+        fairy_action_cancel(a);
+    } else if(g_player_sword[player].state && !owned) {
+        /* Charge begins after the ordinary swing finishes. */
+        a->sword_held=sword;a->previous_dir=direction;a->dir=L_DIR;
+        return;
+    } else fairy_action_tick(a,g_fairy_rewards,sword,1u,direction,L_DIR);
+    if(owned && !fairy_action_sword_out(a)) {
+        player_sword_reset(player);clear_player_sword(player);
+        publish_sword(&g_player_sword[player]);
+    }
+}
 static void draw_player_sword_nes(unsigned char player, short x, short y,
     unsigned char wide, unsigned short attr)
 {
@@ -467,6 +491,51 @@ static void update_player_sword(unsigned char player,
     unsigned char state_changed;
     short dx;
     if (player == 0u) enemy_render_weapon_reset(SW_SLOT);
+    if(game_profile_is_remix() && fairy_action_sword_out(fairy_action_player(player)) &&
+       (L_STATE || F_ram_00C0 || sword_blocked_by_bubble())) {
+        roomrom_combat_fairy_input(player,0u,0u,0u);
+        return;
+    }
+    if(game_profile_is_remix() && fairy_action_sword_out(fairy_action_player(player))) {
+        FairyAction *a=fairy_action_player(player);
+        unsigned char d=a->dir,di=rdir_index(d);
+        unsigned char pal=sword_subpal_for_items(F_ram_0657_R2);
+        /* Approved ivory/gold ready blade is selected by the presentation
+         * composer; ordinary sword-tier palettes never cycle while held. */
+        sw->state=2u;sw->timer=8u;sw->owner=player;sw->dir=d;
+        sw->face=(unsigned char)nes_dir_to_face(d);
+        if(a->spin) {
+            /* Eight blade orientations reuse authenticated Redux art. Each
+             * tip follows the same radius-22 disk used by collision. */
+            static const signed char ox[8]={0,10,14,10,0,-10,-14,-10};
+            static const signed char oy[8]={-14,-10,0,10,14,10,0,-10};
+            static const unsigned char dirs[8]={8,1,1,4,4,2,2,8};
+            unsigned char angle=fairy_action_spin_angle(a);
+            short sx=(short)(actor_x+8+ox[angle]-(angle==2u || angle==6u?8:4));
+            short sy=(short)(actor_y+oy[angle]+s_uw_y_bias);
+            sw->dir=dirs[angle];sw->face=(unsigned char)nes_dir_to_face(sw->dir);
+            sw->x=(unsigned char)sx;sw->y=(unsigned char)(sy-s_uw_y_bias);
+            if(angle&1u)roomrom_sprites_set_sword_diagonal(sx,sy,
+                angle==1u || angle==3u,angle==3u || angle==5u,pal);
+            else if(angle==2u || angle==6u)
+                roomrom_sprites_set_sword_horizontal(sx,sy,angle==6u,pal);
+            else roomrom_sprites_set_sword_vertical(sx,sy,angle==4u,pal);
+            if(player==0u)roomrom_sprites_set_link_attack_pose(actor_x,actor_y,
+                (link_face_t)sw->face,0u);
+            publish_sword(sw);return;
+        }
+        /* Ordinary NES extended-sword coordinates, independent of Redux sweep. */
+        sword_runtime_pose(sw,actor_x,actor_y,d,0u);
+        attr=(unsigned char)(k_rdir_base_attr[di]+pal);
+        if(di==1u || di==2u)attr|=0x40u;
+        if(k_rdir_frame[di])
+            roomrom_sprites_set_sword_horizontal(sw->x,(short)(sw->y+s_uw_y_bias),
+                (unsigned char)((attr>>6)&1u),pal);
+        else draw_player_sword_nes(player,(short)(sw->x+4),(short)(sw->y+s_uw_y_bias),0u,
+                enemy_render_item_sat(0x20u,attr));
+        publish_sword(sw);
+        return;
+    }
     if (st == 0u) return;
     state_changed = sword_runtime_tick(sw);
     /* UpdateSwordOrRod DEC ObjAnimCounter,X every active tick (Z_07.asm:4360):
@@ -524,7 +593,7 @@ static void update_player_sword(unsigned char player,
     tile = draw_item_frame_tile(0u, k_rdir_frame[idx]);
     wide = k_rdir_frame[idx];
     dx = wide ? 0 : 4;
-    if (wide && player != 0u) {
+    if (wide && (player != 0u || (s_redux && F_ram_0657_R2 == 4u))) {
         roomrom_sprites_set_sword_horizontal(sw->x, sw->y,
             (unsigned char)((attr >> 6) & 1u), (unsigned char)(attr & 3u));
     } else if (wide) {

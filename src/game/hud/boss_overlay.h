@@ -9,6 +9,7 @@
 #define BOSS_BAR_WIDTH        16u      /* bar fill in pixels */
 #define BOSS_BANNER_FRAMES    120u     /* name banner, ~2 s at 60 Hz, after its tiles load */
 #define BOSS_HUD_BAR_PX       128u     /* giant HUD bar width */
+#define BOSS_NAME_GOLD_ARMOS  10u
 #define BOSS_NAME_GANON       9u       /* name only, no bar */
 
 #define BOSS_RULE_BAR         0x01u    /* own bar per object */
@@ -54,9 +55,13 @@ extern unsigned char g_boss_strip_live;
 /* Encounter intro: the whole game holds (no actor, timer or input moves)
  * while the name flies in and up into the HUD (user 2026-10-29). The host
  * then skips its game tick and calls boss_overlay_intro_frame instead. */
+/* T-315 exception (user 2026-11-04): the golden Armos throws its four
+ * scripted intro guards while its card shows, so that card does not hold the
+ * game; the boss owns its own stationary, damage-free intro instead. */
 static inline unsigned char boss_overlay_intro_hold(void)
 {
-    return (unsigned char)(g_boss_overlay.active && g_boss_overlay.banner_timer);
+    return (unsigned char)(g_boss_overlay.active && g_boss_overlay.banner_timer &&
+                           g_boss_overlay.name_id != BOSS_NAME_GOLD_ARMOS);
 }
 void boss_overlay_intro_frame(void);
 /* Call-site guard: outside boss fights the sweeps pay one byte test, and the

@@ -4,7 +4,7 @@
 
 const char *const k_boss_names[] = {
     "AQUAMENTUS", "DODONGO", "MANHANDLA", "GLEEOK", "DIGDOGGER",
-    "GOHMA", "MOLDORM", "LANMOLA", "PATRA", "GANON"
+    "GOHMA", "MOLDORM", "LANMOLA", "PATRA", "GANON", "GOLDARMOS"
 };
 
 const boss_part_rule_t k_boss_part_rules[] = {

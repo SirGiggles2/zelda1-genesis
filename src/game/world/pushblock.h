@@ -48,7 +48,8 @@ void roomrom_pushblock_publish_persist(void);
  * Plan said $FF77D0 but that range is only 48 B before the
  * walkability cache starts; relocated to $FF7B00 to preserve
  * 256 B of room indexed storage. */
-#define ROOMROM_DEBUG_PUSHBLOCK_PERSIST_BASE  0x00FF7B00UL
+#include "../../state/native_debug_layout.h"
+#define ROOMROM_DEBUG_PUSHBLOCK_PERSIST_BASE  NDBG_ADDRESS(0x00FF7B00UL,NDBG_PUSHBLOCK_OFF)
 #define ROOMROM_DEBUG_PUSHBLOCK_PERSIST_BYTES 256u
 
 #endif /* ROOMROM_PUSHBLOCK_H */

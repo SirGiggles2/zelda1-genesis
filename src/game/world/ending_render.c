@@ -10,6 +10,7 @@
  */
 #include "ending_render.h"
 #include "render_abi.h"
+#include "../../state/scene_workspace.h"
 #include "../../../engine/src/engine_state.h"
 #include "../../../engine/src/vram_layout.h"
 
@@ -27,35 +28,75 @@ static unsigned char s_glyph_pal[ENDING_GLYPH_CACHE_COUNT];
 static unsigned char s_glyph_count;
 static unsigned short s_glyph_base;
 unsigned char g_ending_render_fault;
-static unsigned short s_words[64][32];
-static unsigned char s_tiles[64][32];
 static unsigned char s_attrs[2][64];
 static unsigned short s_write_base;
 static unsigned char s_active;
+void ending_render_boot_init(void){s_active=0u;g_ending_render_fault=0u;}
 
-static void queue_row(unsigned short row)
+/* No pointer is cached across a workspace handover. Only these three producers
+ * use the checked view. Active1 draws; bit2 freezes producers during release. */
+#define s_words (frame->words)
+#define s_tiles (frame->tiles)
+static SceneEnding *ending_data(void)
 {
+    SceneEnding *p=scene_workspace_ending();
+    if(!p)g_ending_render_fault|=8u;
+    return p;
+}
+
+static void queue_row(SceneEnding *frame,unsigned short row)
+{
+    /* Caller checked this view once for the complete producer operation. The
+     * main thread cannot transfer ownership inside the row loop. */
+    if(!frame || s_active&6u)return;
     /* A full queue still produces the row; never silently drop credits. */
     if (!render_plane_a_queue_row(row, 0u, s_words[row], 32u))
         render_plane_a_write_row(row, s_words[row], 32u);
 }
 
-void ending_render_reset(void)
+static void restore_glyphs(void)
 {
-    if (s_active && !(g_ending_render_fault & 1u)) {
-        const unsigned short addr = (unsigned short)((ROOMROM_BG_TILE_BASE + s_glyph_base) * 32u);
-        if (!render_vram_queue_words(addr, s_original_glyph_words,
-                                    ENDING_GLYPH_CACHE_COUNT * 16u))
-            render_chr_upload(addr, (const unsigned char *)s_original_glyph_words,
-                              ENDING_GLYPH_CACHE_COUNT * 32u);
-    }
-    s_active = 0u;
+    if((s_active&1u) && !(g_ending_render_fault&1u))
+        render_chr_upload((unsigned short)((ROOMROM_BG_TILE_BASE+s_glyph_base)*32u),
+            (const unsigned char *)s_original_glyph_words,ENDING_GLYPH_CACHE_COUNT*32u);
+    s_active=0u;
 }
 
-void ending_render_begin(void)
+void ending_render_reset(void)
 {
+    if(s_active&6u)return; /* already draining; preserve restoration obligation */
+    if(s_active==1u){
+        if(!render_scene_handoff_begin(&g_scene_workspace.payload,SCENE_WORKSPACE_BYTES)){
+            g_ending_render_fault|=8u;return;
+        }
+        s_active|=4u; /* presentation reset, ownership remains ENDING */
+    }
+}
+
+static unsigned char finish_reset(void)
+{
+    RenderHandoffResult result;
+    if(!(s_active&4u))return 1u;
+    result=render_scene_handoff_poll(&g_scene_workspace.payload,SCENE_WORKSPACE_BYTES);
+    if(result==RENDER_HANDOFF_BUSY)return 0u;
+    if(result!=RENDER_HANDOFF_READY){g_ending_render_fault|=8u;return 0u;}
+    restore_glyphs();
+    return 1u;
+}
+
+unsigned char ending_render_begin(void)
+{
+    SceneEnding *frame;
     unsigned short row, col;
     unsigned short misc_start = 0xFFFFu;
+    unsigned char fresh;
+    if(!finish_reset())return 0u;
+    if(s_active)return 0u;
+    fresh=(unsigned char)(scene_workspace_owner()==SCENE_NONE);
+    if(fresh && scene_workspace_acquire(SCENE_ENDING)!=SCENE_OK){
+        g_ending_render_fault|=8u;return 0u;
+    }
+    frame=ending_data();if(!frame)return 0u;
     s_glyph_count = g_ending_render_fault = 0u;
     s_glyph_base = 0xFFFFu;
     for (row = 0x70u; row < 0xF2u; ++row)
@@ -71,7 +112,7 @@ void ending_render_begin(void)
     if (!g_ending_render_fault)
         render_vram_read_run((unsigned short)((ROOMROM_BG_TILE_BASE + s_glyph_base) * 32u),
                              s_original_glyph_words, ENDING_GLYPH_CACHE_COUNT * 16u);
-    for (row = 0u; row < 64u; ++row)
+    if(!fresh)for (row = 0u; row < 64u; ++row)
         for (col = 0u; col < 32u; ++col) {
             s_words[row][col] = 0u;
             s_tiles[row][col] = 0x24u;
@@ -99,13 +140,56 @@ void ending_render_begin(void)
     }
     /* Incoming rows are written at least one tile before they become
      * visible. Only the existing screen needs installation now. */
-    for (row = 0u; row < 30u; ++row) queue_row(row);
+    for (row = 0u; row < 30u; ++row) queue_row(frame,row);
     s_active = 1u;
+    return 1u;
+}
+
+unsigned char ending_render_release(void)
+{
+    SceneResult result;
+    if(scene_workspace_owner()==SCENE_NONE)return 1u;
+    if(scene_workspace_owner()!=SCENE_ENDING){g_ending_render_fault|=8u;return 0u;}
+    if(!finish_reset())return 0u;
+    if(!(s_active&2u)){
+        result=scene_workspace_release_begin(SCENE_ENDING);
+        if(result!=SCENE_OK){g_ending_render_fault|=8u;return 0u;}
+        s_active|=2u;
+    }
+    result=scene_workspace_release_poll(SCENE_ENDING);
+    if(result==SCENE_BUSY)return 0u;
+    if(result!=SCENE_OK){g_ending_render_fault|=8u;return 0u;}
+    /* Separate presentation obligation. All earlier glyph/row queues drained;
+     * restore now, synchronously, from independent persistent backup storage. */
+    restore_glyphs();
+    return 1u;
+}
+
+void ending_render_error(void)
+{
+    static const unsigned char text[12]={0x16u,0x0eu,0x16u,0x18u,0x1bu,0x22u,0x24u,0x0eu,0x1bu,0x1bu,0x18u,0x1bu};
+    unsigned short cells[12],i;
+    for(i=0u;i<12u;++i)cells[i]=(unsigned short)(ROOMROM_BG_TILE_BASE+bg_sparse_tile_lut[text[i]][0]);
+    render_set_window_on_top(0u);render_scene_scroll_set(0,0);
+    render_plane_a_write_row(14u,cells,12u); /* immediate consumer; no stack DMA */
+}
+
+unsigned char ending_render_validate_mode(unsigned char mode)
+{
+    if(scene_workspace_owner()!=SCENE_ENDING)return 1u;
+    if(mode==0x13u && !(g_ending_render_fault&8u)){
+        (void)finish_reset();
+        if(!(g_ending_render_fault&8u))return 1u;
+    }
+    /* Catch debug/abort exits that bypass the ordinary finalization handshake.
+     * Preserve bytes and stop producers; caller displays a resettable error. */
+    g_ending_render_fault|=8u;s_active|=2u;
+    return 0u;
 }
 
 void ending_render_scroll(unsigned short pixels)
 {
-    if (!s_active) return;
+    if (s_active!=1u) return;
     /* Called after queued row DMA, before mode logic: previous tick's
      * scroll is what the NES NMI presents. Both native planes alias C000. */
     render_set_window_on_top(0u);
@@ -114,6 +198,7 @@ void ending_render_scroll(unsigned short pixels)
 
 void ending_render_write_row(unsigned short virtual_row, unsigned char nt_row)
 {
+    if(s_active!=1u)return;
     s_write_base = (unsigned short)(virtual_row - nt_row);
 }
 
@@ -170,11 +255,14 @@ unsigned char ending_render_record(unsigned char hi, unsigned char lo,
     unsigned char ctrl, unsigned char count, const unsigned char *src,
     unsigned char src_off, unsigned char src_end)
 {
+    SceneEnding *frame;
     unsigned short off = (unsigned short)(((hi & 3u) << 8) | lo);
     const unsigned char nt = (unsigned char)((hi >> 3) & 1u);
     const unsigned char repeat = (unsigned char)(ctrl & 0x40u);
     unsigned char i;
+    if(s_active&6u)return 1u; /* consume old requests without producing sources */
     if (!s_active) return 0u;
+    frame=ending_data();if(!frame)return 1u;
     for (i = 0u; i < count; ++i) {
         unsigned short source = (unsigned short)(src_off + (repeat ? 0u : i));
         unsigned char raw;
@@ -207,9 +295,9 @@ unsigned char ending_render_record(unsigned char hi, unsigned char lo,
         /* DrawCredits emits exactly one eight-byte attribute block row. */
         unsigned char n;
         for (n = 0u; n < 4u && row + n < 30u; ++n)
-            queue_row((unsigned short)((s_write_base + row + n) & 63u));
+            queue_row(frame,(unsigned short)((s_write_base + row + n) & 63u));
     } else {
-        queue_row((unsigned short)((s_write_base + ((((hi & 3u) << 8) | lo) >> 5)) & 63u));
+        queue_row(frame,(unsigned short)((s_write_base + ((((hi & 3u) << 8) | lo) >> 5)) & 63u));
     }
     return 1u;
 }

@@ -11,8 +11,10 @@
 #include "platform_abi.h"
 #include "../game/options/options_runtime.h"
 #include "game_profile.h"
+#include "../game/gauntlet/gauntlet_runtime.h"
 #include "inventory.h"
 #include "loadout.h"
+#include "../game/player/fairy_abilities.h"
 
 extern void sram_options_io_read_at(unsigned int offset, unsigned char *buf, unsigned int size);
 extern void sram_options_io_write_at(unsigned int offset, const unsigned char *buf, unsigned int size);
@@ -31,7 +33,8 @@ extern unsigned char options_persistence_load_or_default(void);
  * offsets and the Original NES block never move. Remix B/C records occupy
  * +964/+969: marker, quest tag, B, C, xor check. Companion records at
  * +974/+983: C7 marker, quest tag, three ordered B/C pairs, CRC-8/ATM
- * bound to the accepted primary pair. Bytes +992..+1023 remain unused.
+ * bound to the accepted primary pair. Fairy records occupy +992/+997;
+ * bytes +1002..+1023 remain unused.
  * Markers are written last; invalidate companions before primary writes. */
 #define MD_BASE(s) (0x900u + 0x400u * (s))
 #define MD_QUEST(s,q) (MD_BASE(s) + 64u + 432u * (q))
@@ -46,6 +49,26 @@ static unsigned char ext_read(unsigned short a) {
 }
 static void ext_write(unsigned short a,unsigned char v) {
     sram_options_io_write_at(a,&v,1u);
+}
+/* T429: independent per-quest inventory record in the unused extension tail.
+ * Marker last; missing, interrupted or corrupt records grant no abilities. */
+#define MD_FAIRY(s,q) (MD_BASE(s)+992u+5u*(q))
+void save_game_fairy_load(unsigned char slot,unsigned char q) {
+    unsigned short a;
+    unsigned char mask,tag=(unsigned char)(0x50u+q);
+    g_fairy_rewards=0u;fairy_actions_reset();
+    if(slot>=SAVE_SLOT_COUNT || q>1u || save_game_slot_mode(slot)!=SAVE_MODE_MD_REMIX)return;
+    a=MD_FAIRY(slot,q);mask=ext_read(a+2u);
+    if(ext_read(a)==0xF9u && ext_read(a+1u)==tag && mask<=3u &&
+       ext_read(a+3u)==(unsigned char)~mask &&
+       ext_read(a+4u)==(unsigned char)(0xA9u^tag^mask))g_fairy_rewards=mask;
+}
+static void fairy_store(unsigned char slot,unsigned char q) {
+    unsigned short a=MD_FAIRY(slot,q);
+    unsigned char mask=(unsigned char)(g_fairy_rewards&3u),tag=(unsigned char)(0x50u+q);
+    ext_write(a,0u);ext_write(a+1u,tag);ext_write(a+2u,mask);
+    ext_write(a+3u,(unsigned char)~mask);ext_write(a+4u,(unsigned char)(0xA9u^tag^mask));
+    ext_write(a,0xF9u);
 }
 /* NES source: Z_02.asm:UpdateMode1Menu_Sub1 resets SelectedItemSlot; NES has no C slot.
  * Drained C: save_file_a_load/save_game_save_current and per-quest extension.
@@ -127,8 +150,12 @@ static unsigned char header_valid(unsigned char slot) {
         (b[2]==1u || (b[2]==2u && b[3]==SAVE_MODE_MD_REMIX)) &&
         b[3]<=1u && !(b[4]&0xF0u) && b[5]<=4u && !x;
 }
+/* Header byte 6 (reserved, zero in older files): bit0 = Ganon's Gauntlet
+ * cleared once on this file (T-435, unlocks seed entry). Rewrites keep it. */
+#define MD_HDR_GG_CLEARED 0x01u
 static void header_write(unsigned char slot,unsigned char mode,unsigned char flags) {
-    unsigned char b[8]={'M','D',mode ? 2u : 1u,mode,flags,save_game_slot_players(slot),0u,0u};
+    unsigned char keep=header_valid(slot) ? (unsigned char)(ext_read(MD_BASE(slot)+6u)&MD_HDR_GG_CLEARED) : 0u;
+    unsigned char b[8]={'M','D',mode ? 2u : 1u,mode,flags,save_game_slot_players(slot),keep,0u};
     for (unsigned char i=0u;i<7u;i++) b[7]^=b[i];
     sram_options_io_write_at(MD_BASE(slot),b,8u);
 }
@@ -155,6 +182,19 @@ unsigned char save_game_gauntlet_available(unsigned char slot) {
     if (!save_game_slot_active(slot) || !header_valid(slot)) return 0u;
     flags=ext_read(MD_BASE(slot)+4u);
     return (flags&3u)==3u || (flags&8u)!=0u;
+}
+unsigned char save_game_gauntlet_cleared(unsigned char slot) {
+    if (slot>=SAVE_SLOT_COUNT || !save_game_slot_active(slot) || !header_valid(slot)) return 0u;
+    return (unsigned char)((ext_read(MD_BASE(slot)+6u)&MD_HDR_GG_CLEARED) ? 1u : 0u);
+}
+void save_game_gauntlet_mark_cleared(unsigned char slot) {
+    unsigned char b[8];
+    if (slot>=SAVE_SLOT_COUNT || !save_game_slot_active(slot) || !header_valid(slot)) return;
+    sram_options_io_read_at(MD_BASE(slot),b,8u);
+    if (b[6]&MD_HDR_GG_CLEARED) return;
+    b[6]|=MD_HDR_GG_CLEARED; b[7]=0u;
+    for (unsigned char i=0u;i<7u;i++) b[7]^=b[i];
+    sram_options_io_write_at(MD_BASE(slot),b,8u);
 }
 static unsigned char quest_byte(unsigned char slot,unsigned short i) {
     if (i<40u) return F_ram_601A_X(slot, i);
@@ -188,6 +228,7 @@ static unsigned char discovery_valid(unsigned char slot,unsigned char q) {
 }
 static void discovery_store(unsigned char slot,unsigned char q,const unsigned char *bits) {
     unsigned short a=MD_DISCOVERY(slot,q),sum=(unsigned short)(0x10u+q);
+    if (slot>=SAVE_SLOT_COUNT || q>1u) return;
     ext_write(a,0u);ext_write(a+1u,(unsigned char)(0x10u+q));
     for (unsigned char i=0u;i<16u;i++) { unsigned char v=bits ? bits[i] : 0u;sum+=v;ext_write(a+2u+i,v); }
     ext_write(a+18u,(unsigned char)(sum>>8));ext_write(a+19u,(unsigned char)sum);
@@ -195,6 +236,11 @@ static void discovery_store(unsigned char slot,unsigned char q,const unsigned ch
 }
 void save_game_discovery_clear(void) {
     for (unsigned char i=0u;i<16u;i++) s_discovery[i]=0u;
+    ++s_discovery_gen;
+}
+void save_game_discovery_debug_complete(void) {
+    if (!game_profile_is_temporary()) return;
+    for (unsigned char i=0u;i<16u;i++) s_discovery[i]=255u;
     ++s_discovery_gen;
 }
 unsigned char save_game_discovery_gen(void) { return s_discovery_gen; }
@@ -212,7 +258,7 @@ unsigned char save_game_room_discovered(unsigned char room) {
 void save_game_discover_room(unsigned char room) {
     const GameProfile *profile=game_profile_current();
     unsigned char col,bit;
-    if (!game_profile_is_remix() || F_ram_0010_R!=0u || room>=128u) return;
+    if (!game_profile_is_remix() || F_ram_0010_R!=0u || room>=128u || gg_active()) return;
     col=room&15u;bit=(unsigned char)(1u<<(room>>4));
     if (s_discovery[col]&bit) return;
     s_discovery[col]|=bit;
@@ -327,6 +373,7 @@ unsigned char save_game_quest_available(unsigned char slot,unsigned char q) {
     return !q || (ext_read(MD_BASE(slot)+4u)&5u)!=0u;
 }
 unsigned char save_game_select_quest(unsigned char slot,unsigned char q) {
+    if (game_profile_is_temporary() || gg_active()) return 0u;
     if (!save_game_quest_available(slot,q)) return 0u;
     quest_store(slot,save_game_slot_quest(slot));
     quest_restore(slot,q);
@@ -394,6 +441,7 @@ unsigned char save_game_slot_quest(unsigned char slot)
 
 unsigned char save_game_load_slot(unsigned char slot)
 {
+    if (game_profile_is_temporary()) return 0u;
     if (!save_game_slot_active(slot)) return 0u;
     save_game_options_load(slot);
     save_file_a_load(slot);
@@ -410,9 +458,12 @@ unsigned char save_game_load_slot(unsigned char slot)
 
 unsigned char save_game_save_current(void)
 {
+    /* T-265: a Gauntlet run never writes the ordinary quest save. */
+    if (game_profile_is_temporary() || gg_active()) return 0u;
     if (!save_file_a_save(F_ram_0016_R3)) return 0u;
     quest_store(F_ram_0016_R3,save_game_slot_quest(F_ram_0016_R3));
     if (save_game_slot_mode(F_ram_0016_R3)==SAVE_MODE_MD_REMIX) {
+        fairy_store(F_ram_0016_R3,save_game_slot_quest(F_ram_0016_R3) ? 1u : 0u);
         /* A cut during primary publication must not resurrect older companions. */
         ext_write(MD_PARTY_LOADOUT(F_ram_0016_R3,save_game_slot_quest(F_ram_0016_R3) ? 1u : 0u),0u);
         loadout_store(F_ram_0016_R3,save_game_slot_quest(F_ram_0016_R3) ? 1u : 0u);
@@ -486,6 +537,7 @@ unsigned char save_game_register(unsigned char slot,const unsigned char *name) {
 }
 void save_game_complete_quest(void) {
     unsigned char s=F_ram_0016_R3,q;
+    if (game_profile_is_temporary() || gg_active()) return;
     if (!save_game_slot_active(s)) return;
     q=save_game_slot_quest(s);
     (void)save_game_save_current();

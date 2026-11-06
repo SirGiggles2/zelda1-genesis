@@ -1,5 +1,12 @@
 #ifndef PLAYER_RECORDS_H
 #define PLAYER_RECORDS_H
+/* T429 native action owner occupies existing per-player reserved capacity. */
+typedef struct FairyAction {
+    unsigned char charge, sword_held, tap_dir, tap_timer, previous_dir;
+    unsigned char dash, windup, dir, spin, spin_timer;
+    unsigned char dash_anim, dash_anim_tick, demo, demo_tick, demo_previous;
+    unsigned char charge_clock, ready_flash; /* Fits existing45byte reserve. */
+} FairyAction;
 
 /* Primitive native record shapes: no ABI includes (safe for generated bindings).
  * Coordinate byte names describe m68k big-endian storage. A low-byte write

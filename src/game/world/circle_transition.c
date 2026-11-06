@@ -4,6 +4,7 @@
  * STANCE: REPLACE (Original and the file-start triangle stay unchanged).
  */
 #include "circle_transition.h"
+#include "../items/combo_art.h"
 #include "../../abi/render_abi.h"
 
 typedef struct {
@@ -76,6 +77,9 @@ void circle_transition_tick(void)
     unsigned char total = 64u;
     if (++s_circle_tick >= total) {
         render_circle_finish(s_circle_phase == 1u);
+        /* The shared mask scratch overlaps combo art. Restore only when
+         * opening completes; closing is followed by another mask sequence. */
+        if (s_circle_phase == 3u) combo_art_upload((const unsigned char *)0);
         s_circle_phase = s_circle_phase == 1u ? 2u : 0u;
         return;
     }

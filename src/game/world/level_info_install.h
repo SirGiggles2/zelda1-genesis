@@ -25,6 +25,9 @@ const unsigned char *level_info_uw_attributes(unsigned char level,
 const unsigned char *level_info_uw_cellars(unsigned char level,
                                            unsigned char quest);
 void level_info_install_ow(void);
+/* The profile's OW LevelBlock attributes (6 x 128 bytes, Q1 image) as
+ * level_info_install_ow installs them: cave wares/prices are in E. */
+const unsigned char *level_info_ow_attributes(void);
 unsigned char level_info_ow_start_room(void);
 void level_info_install_uw(unsigned char level, unsigned char quest);
 /* Second-quest LevelInfo patch for UW level 1..9 (Z_06 UpdateMode2Load_Full);

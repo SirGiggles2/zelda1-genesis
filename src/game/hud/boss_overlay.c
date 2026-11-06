@@ -8,6 +8,7 @@
  * Called once per Mode 5 play update after the object loop, so HP is
  * post-damage. Clears itself when RoomId or CurLevel changes. */
 #include "boss_overlay.h"
+#include "../room/mausoleum_boss.h"
 #include "enemy_state.h"
 #include "game_profile.h"
 
@@ -151,6 +152,28 @@ __attribute__((noinline)) void boss_overlay_update(void)
         s_room = F_ram_00EB_R3;
         s_level = F_ram_0010_R;
         boss_overlay_clear();
+    }
+    if (mausoleum_boss_active()) {
+        const unsigned short hp = mausoleum_boss_hp();
+        const unsigned short full = mausoleum_boss_max_hp();
+        const unsigned char fill = full ? divu16((unsigned long)hp * BOSS_HUD_BAR_PX + full - 1u, full) : 0u;
+        if (!g_boss_overlay.active || g_boss_overlay.name_id != BOSS_NAME_GOLD_ARMOS) {
+            boss_overlay_clear();
+            g_boss_overlay.active = 1u;
+            g_boss_overlay.name_id = BOSS_NAME_GOLD_ARMOS;
+            g_boss_overlay.banner_timer = BOSS_BANNER_FRAMES;
+            g_boss_overlay.hud_mode = 1u;
+            g_boss_overlay.hud_fill = fill;
+            ++g_boss_overlay_gen;
+        } else if (fill != g_boss_overlay.hud_fill) {
+            g_boss_overlay.hud_fill = fill;
+            ++g_boss_overlay_gen;
+        }
+        return;
+    }
+    if (g_boss_overlay.name_id == BOSS_NAME_GOLD_ARMOS) {
+        boss_overlay_clear();
+        ++g_boss_overlay_gen;
     }
     {
         unsigned char changed = (unsigned char)!s_snap_valid, v;

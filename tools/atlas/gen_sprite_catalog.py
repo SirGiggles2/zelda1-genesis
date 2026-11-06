@@ -49,6 +49,10 @@ def parse_vram_map() -> dict:
         "BOSS_TILE_BASE_OFFSET_FROM_SPR": 44,  # SPR_BASE + 44 per header
         "BOSS_TILE_COUNT": grep_define(text, "ROOMROM_BOSS_TILE_COUNT"),
         "BOSS_SUBPAL_COUNT": grep_define(text, "ROOMROM_BOSS_SUBPAL_COUNT"),
+        "COMBO_SCALED_TILE_BASE": grep_define(text,"ROOMROM_COMBO_SCALED_TILE_BASE"),
+        "COMBO_SCALED_TILE_COUNT": grep_define(text,"ROOMROM_COMBO_SCALED_TILE_COUNT"),
+        "COMBO_DIAGONAL_TILE_BASE": grep_define(text,"ROOMROM_COMBO_DIAGONAL_TILE_BASE"),
+        "COMBO_DIAGONAL_TILE_COUNT": grep_define(text,"ROOMROM_COMBO_DIAGONAL_TILE_COUNT"),
     }
 
 
@@ -351,7 +355,12 @@ def emit_vram_map_md(catalog: dict) -> str:
     lines.append(f"                                Sub-pal selection via OAM pal field PAL1/PAL2/PAL3")
     lines.append(f"0x{item_byte_end:04X}  tile {item_end+1}  end of ITEM bank ({item_per} tiles = {item_per * 32} B)")
     lines.append(f"")
-    lines.append(f"0x{item_byte_end:04X}-0xBFE0  HEADROOM — {1535 - item_end} tiles free before VDP tables")
+    lines.append(f"0x{item_byte_end:04X}-0xBFE0  Additional resident banks and gaps — see live verifier above")
+    for name in ("COMBO_SCALED","COMBO_DIAGONAL"):
+        start=vram[name+"_TILE_BASE"];count=vram[name+"_TILE_COUNT"]
+        lines.append(f"0x{start*32:04X}  tile {start}  {name} — {count} tiles (Remix only)")
+    tail=vram["COMBO_DIAGONAL_TILE_BASE"]+vram["COMBO_DIAGONAL_TILE_COUNT"]
+    lines.append(f"0x{tail*32:04X}-0xBFFF  TAIL HEADROOM — {1536-tail} tiles free before VDP tables")
     lines.append("")
     lines.append("0xC000  tile 1536  Plane A AND Plane B (shared, 4 KB) — VDP_setBG[AB]Address")
     lines.append("                   BG_B mirrors BG_A during scrolls; prevents color-0 leak")

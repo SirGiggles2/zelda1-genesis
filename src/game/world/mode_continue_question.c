@@ -29,6 +29,7 @@
 #include "../../state/game_profile.h"
 #include "render/redux_chr.h"
 #include "../hud/hud_runtime.h"
+#include "../gauntlet/gauntlet_runtime.h"
 #include "../room/room_dispatch.h"   /* room_patch_and_cue_level_palettes_transfer,
                                         room_clear_room_history */
 
@@ -168,6 +169,8 @@ static void handle_activated(void)
  * Save here (sel 1): mode $0D saves, then the file menus. */
 void mode8_continue_question_commit(unsigned char sel)
 {
+    /* T-265: the Gauntlet owns its quit/retry screen (no quest save). */
+    if (gg_active()) { (void)sel; M8_GAME_MODE = 0x08u; M8_GAME_SUBMODE = 0u; M8_IS_UPDATING_MODE = 0u; return; }
     M8_GAME_SUBMODE = (unsigned char)(sel & 0x03u);
     handle_activated();
 }
@@ -192,6 +195,7 @@ static void animate_selection(void)
 
 void mode8_continue_question_update(void)
 {
+    if (gg_menu_update()) return;   /* T-265 Gauntlet screens */
     if (M8_IS_UPDATING_MODE == 0u) {
         init_mode8();
         return;

@@ -23,8 +23,23 @@ void audio_xgm_init(void);
 /* Request a song change. song is the song bitmap passed to music_play.
  * Call from any mode; music_tick in the VBlank handler picks it up. */
 void audio_music_play(unsigned char song);
+/* T-315 Remix: start the Master Sword fanfare once on the XGM driver. The
+ * area song that owned the chip (or that a playing pickup jingle would
+ * resume) continues when the fanfare ends, under the same normal-play rule
+ * as item get / Triforce. Gameplay requests it through
+ * audio_request_master_sword_song (src/game/audio/audio_requests.h). */
+void audio_music_play_master_sword(void);
 /* Saved Remix music catalog; zero is the cue's existing default. */
 const char *audio_music_choice_name(unsigned char track);
+/* Gauntlet floor-song catalog (Remix pause menu): tracks 1..count are the
+ * saved choices 1..16 then the looping NES-port songs. */
+unsigned char audio_area_song_count(void);
+const char *audio_area_song_name(unsigned char track);
+/* Area track of the looping NES-port song with this NES song id, 0 when
+ * that song is not linked. */
+unsigned char audio_area_nes_track(unsigned char song);
+/* Re-resolve the playing dungeon stream (after a song choice changed). */
+void audio_music_refresh_area(void);
 /* Arm after reaching the intro's final hold; report the next actual music
  * loop. Storage and driver clocks remain owned by the audio adapter. */
 void audio_music_loop_arm(void);

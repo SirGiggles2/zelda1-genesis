@@ -26,6 +26,8 @@
 void inventory_ring_clear_all(void);
 void inventory_ring_present(unsigned char player, short x, short y,
     const LoadoutRing *ring, unsigned char b, unsigned char c, unsigned short owned);
+/* Prepare resident opaque icon pairs with persistent scene CHR. */
+void inventory_ring_upload_chr(void);
 void inventory_ring_draw(void);
 void inventory_ring_capture(unsigned char captured_hand);
 

@@ -18,8 +18,7 @@
  * Drained C: hud_runtime.c:draw_hud_dynamic_parts / apply_transfer_macro.
  * Coverage: PARTIAL(OW discovery map; dungeon/pause consumers separate).
  * Stance: EXTEND. 1320..1351 lies between compass1318..1319 and lift1376. */
-#define REDUX_DISCOVERY_TILE_BASE 1320u
-#define REDUX_LIFE_DASH_TILE 1352u
+#include "../world/render/resident_art_map.h"
 _Static_assert(REDUX_DISCOVERY_TILE_BASE >= ROOMROM_COMPASS_TILE_BASE + ROOMROM_COMPASS_TILE_COUNT &&
                REDUX_DISCOVERY_TILE_BASE + 32u <= ROOMROM_LINK_LIFT_TILE_BASE,
                "Redux discovery map must fit the protected compass/lift gap");
@@ -29,7 +28,6 @@ _Static_assert(REDUX_LIFE_DASH_TILE >= REDUX_DISCOVERY_TILE_BASE + 32u &&
 /* Remix green HUD rupee (user 2026-10-29): the $F7 icon remapped onto the
  * PAL3 green-rupee entries 13..15 (world/render/green_rupee.h). Original
  * keeps the NES sub-pal 1 atlas tile. */
-#define REMIX_GREEN_RUPEE_HUD_TILE 1353u
 _Static_assert(REMIX_GREEN_RUPEE_HUD_TILE >= REDUX_LIFE_DASH_TILE + 1u &&
                REMIX_GREEN_RUPEE_HUD_TILE + 1u <= ROOMROM_LINK_LIFT_TILE_BASE,
                "Remix HUD rupee must fit after LIFE glyph and before lift");
@@ -72,6 +70,7 @@ static unsigned char s_redux_map_room;
  *      ATLAS_ASSERT_BG_TILE macro for tile-map rather than sprite use). */
 #include "atlas/hud_chr.h"
 #include "../room/room_dispatch.h"
+#include "../gauntlet/gauntlet_runtime.h" /* shop room, Golden Compass */
 #include "hud_dispatch.h"   /* T2.3: hud_format_status_bar_text mirror */
 #include "heart_container_anim.h"   /* T2.7: 3-frame scale-up on pickup */
 #include "../world/render/sprite_render.h" /* NES $3E position dots */
@@ -669,6 +668,68 @@ static unsigned char s_dungeon_map_owned = 0xFFu;
  * draw at once. */
 static unsigned char s_map_cue;
 void roomrom_hud_status_bar_map_cue(void) { s_map_cue = 1u; }
+
+/* Gauntlet shop marker (user 2026-11-06): with the Compass or Golden Compass
+ * the shop room's half of its status-bar map cell is gold. Gold = line 0
+ * entry 6 = NES status-bar sub-palette 1 colour 2 ($27, CRAM $0CC live on a
+ * Gauntlet floor). The cell is the map's own tile with the shop half
+ * replaced by the filled-half shape of tile $FF, in that cell's discovery
+ * slot (the OW discovery map's tiles; unused in dungeons: the dungeon map
+ * keeps tile ids >= $24 in the quadrant cache, so the OW map's 0..15 bit
+ * sets always miss and re-upload every slot). col0 = map column
+ * of grid col 0 (Redux 2, Original 22: the generated macro's columns). */
+#define HUD_GOLD_PIXEL 6u
+/* State in the Gauntlet reserve's top bytes (no .bss left): drawn cell + 1
+ * (0 = none) and the map word under it. */
+#define HUD_GG_GOLD_CELL1 nes_ram[GR_GAUNTLET_OFF + 13u] /* native_ram bulk:image_ptr */
+#define HUD_GG_GOLD_BASE_HI nes_ram[GR_GAUNTLET_OFF + 14u] /* native_ram bulk:image_ptr */
+#define HUD_GG_GOLD_BASE_LO nes_ram[GR_GAUNTLET_OFF + 15u] /* native_ram bulk:image_ptr */
+#define HUD_GG_GOLD_WORD(cell) ((unsigned short)(0x8000u | (REDUX_DISCOVERY_TILE_BASE + (cell))))
+
+/* Cell (0..31) the shop marker wants, 0xFF = none. */
+static unsigned char gg_shop_gold_cell(void)
+{
+    const unsigned char shop = gg_shop_room();
+    if (shop >= 128u || (shop & 8u) || !room_has_compass()) return 0xFFu;
+    return (unsigned char)(((shop >> 5) & 3u) * 8u + (shop & 7u));
+}
+
+static void draw_gg_shop_gold(unsigned char col0)
+{
+    const unsigned char want = gg_shop_gold_cell();
+    const unsigned char on = HUD_GG_GOLD_CELL1;
+    const unsigned char cell = want != 0xFFu ? want : (unsigned char)(on - 1u);
+    const unsigned char col = (unsigned char)(col0 + (cell & 7u)), row = (unsigned char)(2u + ((cell >> 3) & 3u));
+    const unsigned short cur = s_hud_words[row * ROOMROM_ROOM_COLS + col];
+    const unsigned short gold = HUD_GG_GOLD_WORD(cell);
+    if (want == 0xFFu) {
+        if (on && cur == gold)
+            hud_window_word(col, (unsigned short)(HUD_WIN_ROW_BASE + row),
+                            (unsigned short)((HUD_GG_GOLD_BASE_HI << 8) | HUD_GG_GOLD_BASE_LO));
+        HUD_GG_GOLD_CELL1 = 0u;
+        return;
+    }
+    if (on != (unsigned char)(cell + 1u) || cur != gold || s_hud_force) {
+        unsigned short base[16], fill[16];
+        unsigned char *const b = (unsigned char *)base;
+        const unsigned char *const f = (const unsigned char *)fill;
+        const unsigned char lower = (unsigned char)((gg_shop_room() >> 4) & 1u);
+        unsigned char i;
+        if (on != (unsigned char)(cell + 1u) || cur != gold) {   /* the map wrote this cell */
+            HUD_GG_GOLD_BASE_HI = (unsigned char)(cur >> 8);
+            HUD_GG_GOLD_BASE_LO = (unsigned char)cur;
+        }
+        render_vram_read_run((unsigned short)(((((unsigned short)HUD_GG_GOLD_BASE_HI << 8) | HUD_GG_GOLD_BASE_LO) & 0x7FFu) * 32u),
+                             base, 16u);
+        render_vram_read_run((unsigned short)((hud_word(0xFFu, 0u) & 0x7FFu) * 32u), fill, 16u);
+        for (i = (unsigned char)(lower * 16u); i < (unsigned char)(lower * 16u + 16u); ++i)
+            b[i] = (unsigned char)(((f[i] & 0xF0u) ? (HUD_GOLD_PIXEL << 4) : 0u) |
+                                   ((f[i] & 0x0Fu) ? HUD_GOLD_PIXEL : 0u));
+        render_chr_upload((unsigned short)((REDUX_DISCOVERY_TILE_BASE + cell) * 32u), b, 32u);
+        HUD_GG_GOLD_CELL1 = (unsigned char)(cell + 1u);
+    }
+    hud_window_word(col, (unsigned short)(HUD_WIN_ROW_BASE + row), gold);
+}
 static void draw_original_dungeon_map(void)
 {
     unsigned char owned = room_has_map() ? 1u : 0u;
@@ -678,7 +739,10 @@ static void draw_original_dungeon_map(void)
         s_map_cue = 0u;
         if (owned) s_dungeon_map_owned = 0xFEu;      /* redraw now */
     }
-    if (owned == s_dungeon_map_owned) return;
+    if (owned == s_dungeon_map_owned) {
+        if (gg_active()) draw_gg_shop_gold(22u);
+        return;
+    }
     if (owned && s_dungeon_map_owned == 0u && F_ram_0012_R == 0x05u)
         return;                                       /* wait for $44 */
     s_dungeon_map_owned = owned;
@@ -689,6 +753,7 @@ static void draw_original_dungeon_map(void)
     for (col = 0u; col < 6u; ++col)
         draw_hud_tile((unsigned char)(2u + col), 1u, label[col], 0u);
     draw_hud_tile(8u, 1u, F_ram_6BB1_R3, 0u);
+    if (gg_active()) draw_gg_shop_gold(22u);
 }
 
 /* NES Z_01.asm:UpdatePositionMarker places tile $3E at four-pixel OW and
@@ -752,6 +817,10 @@ void roomrom_hud_refresh_marker(unsigned char room_id,
             original_marker_x(room_id, is_underworld),
             original_marker_y(room_id), 0u);
 
+    /* Gauntlet shop marker follows the Compass / Golden Compass at once. */
+    if (gg_active() && is_underworld &&
+        gg_shop_gold_cell() != (unsigned char)(HUD_GG_GOLD_CELL1 - 1u))
+        inventory_hud_mark_dirty();
     if (is_underworld && room_has_compass()) {
         unsigned char level = (unsigned char)F_ram_0010_R;
         unsigned char target = (unsigned char)F_ram_6BAE_R2;
@@ -835,7 +904,7 @@ static void draw_redux_dungeon_map(void)
         s_dungeon_map_owned = owned;
         s_redux_map_valid = 0u;
     }
-    if (owned) return;
+    if (owned) { if (gg_active()) draw_gg_shop_gold(2u); return; }
     /* T-172: Redux changes this map only on room entry (map_once: mark
      * visited, draw that room) and on the selector-$44 status-bar build
      * (map_full); a heart or count change does not rescan it. Visit-bit
@@ -843,7 +912,10 @@ static void draw_redux_dungeon_map(void)
      * force a rebuild. Rescanning all 32 cells on every HUD refresh cost
      * ~60k master clocks of the heart-change tick in Manhandla's room. */
     if (!s_hud_force && !cue && s_redux_map_valid &&
-        s_redux_map_room == s_last_room_id_cached) return;
+        s_redux_map_room == s_last_room_id_cached) {
+        if (gg_active()) draw_gg_shop_gold(2u);
+        return;
+    }
     s_redux_map_valid = 1u;
     s_redux_map_room = s_last_room_id_cached;
     {
@@ -875,6 +947,7 @@ static void draw_redux_dungeon_map(void)
             }
         }
     }
+    if (gg_active()) draw_gg_shop_gold(2u);
 }
 
 static void draw_redux_overworld_map(void)

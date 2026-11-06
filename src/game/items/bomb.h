@@ -28,6 +28,9 @@ unsigned char roomrom_bomb_blast_at(unsigned char player, unsigned char x, unsig
  * context (recipe already charged); fires 8 arrows when it detonates. */
 void roomrom_bomb_place_emitting(void);
 unsigned char roomrom_bomb_emitting(void);
+/* Gauntlet dynamite: exploding bombs hurt the loaded player (slot 0). */
+void roomrom_bomb_dynamite_player_contact(unsigned char slot);
+unsigned char roomrom_bomb_dynamite_live(void);
 
 /* Shared with candle_fire.c. */
 unsigned char bomb_fire_nes_dir_for_face(link_face_t face);
