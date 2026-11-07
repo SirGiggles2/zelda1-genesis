@@ -28,12 +28,15 @@
 #include "../core/core_dispatch.h"
 #include "../dungeon/uw_render.h"
 #include "../dungeon/cellar_meta.h"
+#include "../dungeon/uw_map_builder.h"
 #include "../combat/collision_dispatch.h"
 #include "../cave/cave_dispatch.h"
 #include "../room/mausoleum_boss.h"
 #include "audio_abi.h"
+#include "enemy_state.h"   /* ENEMY_TYPE (T-436 cave bodies) */
 #include "../options/options_consumer.h"
 #include "../../../engine/src/engine_state.h"
+#include "../items/gg_item_art.h"   /* T-447 Gauntlet item ids */
 
 /* SGDK frame counter (sys.c) and VDP HV counter: run-seed entropy only. */
 extern volatile unsigned int vtimer;
@@ -138,10 +141,15 @@ typedef struct {
     unsigned char opt_count, cursor, drawn;
     unsigned char entry_extra;  /* floor-entry g_fairy_rewards | X_GLASS (shop stock) */
     unsigned char clear_drop[GG_CELLS / 8u]; /* room-clear small drop given, bit per cell */
+    /* T-443 compass marks per cell (GG_MARK_*), recomputed when the room,
+     * its item-taken bit or the floor changes; epoch counts content changes. */
+    unsigned char mark[GG_CELLS];
+    unsigned char mark_room, mark_bits, mark_ok, mark_epoch;
 } GgWork;
 _Static_assert(sizeof(GgWork) <= sizeof(SceneGauntlet), "Gauntlet workspace budget");
 
 static uint32_t mix(uint32_t x);
+static unsigned char shop_index(const GgWork *w, unsigned char room);   /* T-442 */
 
 static GgWork *work(void)
 {
@@ -230,10 +238,12 @@ static void floor_begin(GgWork *w, unsigned char floor, unsigned char resume)
     g_gg_active = 0u;
     level_info_install_uw(theme, tq);
     g_gg_active = 1u;
-    gg_floor_generate(&w->run, floor, &w->entry_inv, &nes_ram[0x6B7Eu], &w->floor, w->image, &w->layout); /* native_ram bulk:image_ptr */
+    w->entry_inv.remix = game_profile_is_remix();   /* T-447: not saved */
+    gg_floor_generate(&w->run, floor, &w->entry_inv, w->entry_extra, &nes_ram[0x6B7Eu], &w->floor, w->image, &w->layout); /* native_ram bulk:image_ptr */
     /* Fresh floor: room flags of both UW blocks, keys stay with the party. */
     for (i = 0x06FFu; i < 0x07FFu; ++i) RAM(i) = 0u; /* native_ram bulk:dyn_range */
     for (i = 0u; i < sizeof(w->clear_drop); ++i) w->clear_drop[i] = 0u;
+    w->mark_ok = 0u;
     roomrom_uw_room_render_invalidate();
     roomrom_uw_cellar_cache_drop();
     F_ram_0010_R = theme;
@@ -248,8 +258,9 @@ static const unsigned char *inv_fields(const GgInv *v, unsigned char i)
     const unsigned char *p = &v->sword;
     return p + i;
 }
-#define INV_FIELDS ((unsigned char)sizeof(GgInv))
-_Static_assert(sizeof(GgInv) == 18u, "GgInv is 18 byte fields");
+/* The save body stores the first 18 fields; `remix` (T-447) is derived. */
+#define INV_FIELDS 18u
+_Static_assert(sizeof(GgInv) == INV_FIELDS + 1u, "GgInv saves 18 byte fields, then remix");
 
 static void save_run(GgWork *w)
 {
@@ -308,6 +319,7 @@ static unsigned char load_run(GgWork *w)
         (unsigned char)(2u + mix(w->run.identity.seed ^ 0xA2205u) % 6u) : 0xFFu;
     for (i = 0u; i < INV_FIELDS; ++i) ((unsigned char *)&w->entry_inv.sword)[i] = b[n++];
     for (i = 0u; i < SAVE_ITEMS_BYTES; ++i) F_ram_0657_R6(i) = b[n++];
+    w->entry_extra = b[n + 256u];   /* the floor generator reads it (T-436 v2) */
     floor_begin(w, w->run.identity.current_dungeon, 1u);
     for (i = 0u; i < 256u; ++i) RAM(0x06FFu + i) = b[n++]; /* native_ram bulk:dyn_range */
     w->entry_extra = b[n++];
@@ -411,10 +423,14 @@ static const char *award_name(unsigned char a)
     }
 }
 
-/* Is a permanent award still useful (not owned, not capped)? */
+_Static_assert(X_GMAP == GG_X_GMAP && X_GCOMPASS == GG_X_GCOMPASS, "extras bits shared with the generator");
+
+/* Is a permanent award still useful (not owned, not capped, not superseded)?
+ * Z1 item ids use the generator's shared rule (gg_item_useful). */
 static unsigned char useful_for(const GgInv *pv, unsigned char x, unsigned char a)
 {
     const GgInv v = *pv;
+    if (gia_of_item(a) != 0xFFu) a = gg_award_of_item(a);   /* T-447 shop ware ids */
     const unsigned char remix = game_profile_is_remix();
     switch (a) {
     case AW_GLASS: return (unsigned char)(remix && !(x & X_GLASS));
@@ -426,39 +442,19 @@ static unsigned char useful_for(const GgInv *pv, unsigned char x, unsigned char 
     case AW_DYNAMITE: return (unsigned char)(remix && !(x & X_DYNAMITE));
     case AW_BAG_QUIVER: return (unsigned char)(remix && !(x & X_BAG_QUIVER));
     case AW_SWORD_UP: return (unsigned char)(v.sword < (game_profile_is_remix() ? 4u : 3u));
-    case GG_IT_WSWORD: return (unsigned char)(v.sword < 2u);
-    case AW_MSWORD: return (unsigned char)(v.sword < 3u);
     case AW_MASTER: return (unsigned char)(game_profile_is_remix() && v.sword < 4u);
     case AW_PURPLE: return (unsigned char)(game_profile_is_remix() && v.ring < 3u);
     case AW_GSHIELD: return (unsigned char)(game_profile_is_remix() && v.shield < 2u);
-    case GG_IT_RECORDER: return (unsigned char)!v.recorder;
-    case GG_IT_BCANDLE: return (unsigned char)(v.candle < 1u);
-    case GG_IT_RCANDLE: return (unsigned char)(v.candle < 2u);
     case GG_IT_ARROWS: return 0u;    /* big awards are a bow, never arrows */
-    case GG_IT_SARROWS: return (unsigned char)(v.arrow < 2u && v.bow);
     case AW_LIGHT_ARROW: return (unsigned char)(remix && v.bow && v.arrow == 2u);
-    case GG_IT_BOW: return (unsigned char)!v.bow;
-    case GG_IT_MKEY: return (unsigned char)!v.mkey;
-    case GG_IT_LADDER: return (unsigned char)!v.ladder;
-    case GG_IT_WAND: return (unsigned char)!v.wand;
     case GG_IT_BOOK: return (unsigned char)(!v.book && v.wand);
-    case GG_IT_BRING: return (unsigned char)(v.ring < 1u);
-    case GG_IT_RRING: return (unsigned char)(v.ring < 2u);
-    case GG_IT_HEART: return (unsigned char)(v.heart_max < 16u);
-    case GG_IT_MSHIELD: return (unsigned char)!v.shield;
-    case GG_IT_BOOMERANG: return (unsigned char)(!v.boomerang && !v.mboomerang);
-    case GG_IT_MBOOMERANG: return (unsigned char)!v.mboomerang;
-    case GG_IT_POTION: return (unsigned char)(v.potion < 2u);
     case AW_RED_POTION: return (unsigned char)(v.potion < 2u);
-    case GG_IT_BOMBS: return (unsigned char)(v.bombs < v.max_bombs);
     case AW_BOMBS_FULL: return (unsigned char)(v.bombs < v.max_bombs);
     case AW_HEARTS: case AW_HEARTS3: case AW_FAIRY:
         return (unsigned char)((INV(0x066Fu) & 0x0Fu) < (INV(0x066Fu) >> 4) || INV(0x0670u) != 0xFFu);
     case AW_ARROWS10: return (unsigned char)(game_profile_is_remix() && v.bow);
-    case AW_BPOTION: return (unsigned char)(v.potion < 2u);
-    /* Raft and letter have no Gauntlet use (user 2026-11-05, both modes). */
-    case 0x0Cu: case 0x15u: return 0u;
-    default: return 1u;
+    case AW_BPOTION: return (unsigned char)(v.potion == 0u);   /* never beside a red potion */
+    default: return a < 0x40u ? gg_item_useful(&v, x, a) : 1u;
     }
 }
 
@@ -666,6 +662,7 @@ static void build_reward(GgWork *w)
     }
     for (i = 0u; n < 3u && i < sizeof bundles; ++i) {
         unsigned char k, dup = 0u;
+        if (bundles[i] == AW_RED_POTION && !award_useful(AW_RED_POTION)) continue;
         for (k = 0u; k < n; ++k) if (w->opt[k] == bundles[i]) dup = 1u;
         if (!dup) w->opt[n++] = bundles[i];
     }
@@ -673,91 +670,273 @@ static void build_reward(GgWork *w)
 }
 
 /* Shop room (T-436, user 2026-11-06): the old man shows three wares and
- * Link buys one by walking onto it, the NES cave shop (cave_dispatch.c
- * owners, the profile's normal shop rules). Wares are Z1 item ids: they
- * are drawn and taken as NES items, so awards with no item art stay boss
- * rewards. Two big items (any equipment line at its next tier, or any
- * item) and one small item (bombs, a fairy, arrows in Remix with a bow).
- * Prices are random but fair: base value x 0.8..1.2. Stock and prices are
- * fixed by seed + the floor-entry inventory, so re-entering never shifts
- * them; a big ware bought stays sold for the floor, one no longer useful
- * is not shown. */
+ * Link buys one by walking onto it (cave_dispatch.c / cave_remix_shop.c
+ * owners; the Gauntlet shop uses the stay-open shop owner in both
+ * profiles). The shelf always shows three wares, also right after a
+ * purchase: two big Z1-item wares (any equipment line at its next tier, or
+ * any item; never owned or superseded, gg_item_useful) and one small (bombs,
+ * a fairy, arrows in Remix with a bow). A bought or no-longer-useful slot is
+ * refilled at once from the floor's shop stream; no big ware left = a small
+ * one. A heart container is sold at most once per floor unless nothing
+ * else is left. Prices are random but fair: base value x 0.8..1.2.
+ * shop_sold[floor] (saved byte, reinterpreted for T-436 v2): bit 0 = a
+ * heart container was bought on this floor, bits 1..7 = purchases on this
+ * floor (refill stream index). Older saves only seed a different refill. */
+#define SHOP_HEART_SOLD 0x01u
+#define SHOP_COUNT_SHIFT 1u
 static unsigned char ware_item(unsigned char a)
 {
     if (a == AW_BPOTION) return GG_IT_POTION;
     if (a == AW_RED_POTION) return 0x20u;          /* Z1 red potion */
     if (a == AW_FAIRY) return 0x23u;               /* Z1 fairy: refill */
     if (a == AW_ARROWS10) return GG_IT_ARROWS;     /* Remix ShopArrow +30 */
+    if (gg_item_of_award(a) != 0xFFu) return gg_item_of_award(a);   /* T-447 own sprite */
     return a < 0x40u ? a : 0xFFu;
 }
 
-static void build_shop(const GgWork *w, unsigned char ware[3], unsigned char price[3])
+static const unsigned char k_shop_big[] = {
+    GG_IT_HEART, AW_SWORD_UP, AW_MAIL_UP, AW_SHIELD_UP, AW_POTION_UP,
+    GG_IT_BOOMERANG, GG_IT_MBOOMERANG, GG_IT_BOW, GG_IT_SARROWS,
+    GG_IT_BCANDLE, GG_IT_RCANDLE, GG_IT_RECORDER, GG_IT_WAND, GG_IT_BOOK,
+    GG_IT_LADDER, GG_IT_MKEY,
+    /* T-447: Gauntlet items have their own world sprite (gg_item_art.h);
+     * useful_for gates the Remix-only ones and owned ones. */
+    AW_GLASS, AW_BOOTS, AW_SPIN, AW_DRING, AW_DYNAMITE, AW_BAG_QUIVER,
+    AW_GMAP, AW_GCOMPASS
+};
+static const unsigned char k_shop_small[] = { GG_IT_BOMBS, AW_FAIRY, AW_ARROWS10 };
+
+/* Small wares stay on the shelf even when full (refillables). */
+static unsigned char shop_small_item(unsigned char it)
 {
-    static const unsigned char big[] = {
-        GG_IT_HEART, AW_SWORD_UP, AW_MAIL_UP, AW_SHIELD_UP, AW_POTION_UP,
-        GG_IT_BOOMERANG, GG_IT_MBOOMERANG, GG_IT_BOW, GG_IT_SARROWS,
-        GG_IT_BCANDLE, GG_IT_RCANDLE, GG_IT_RECORDER, GG_IT_WAND, GG_IT_BOOK,
-        GG_IT_LADDER, GG_IT_MKEY
-    };
-    static const unsigned char small[] = { GG_IT_BOMBS, AW_FAIRY, AW_ARROWS10 };
+    return (unsigned char)(it == GG_IT_BOMBS || it == 0x23u || it == GG_IT_ARROWS);
+}
+
+static unsigned char shop_on_shelf(const unsigned char ware[3], unsigned char skip, unsigned char it)
+{
+    unsigned char i;
+    for (i = 0u; i < 3u; ++i) if (i != skip && (ware[i] & 0x3Fu) == it) return 1u;
+    return 0u;
+}
+
+/* A big item still placed on this floor (room or cellar, LevelBlock attr E
+ * of the generated image): the shop does not sell a second one. */
+static unsigned char floor_holds(const GgWork *w, unsigned char it)
+{
+    unsigned short k;
+    if (it == GG_IT_HEART) return 0u;
+    for (k = 0u; k < w->floor.gx_count; ++k) if (w->floor.gx_item[k] == it) return 1u;   /* T-447 */
+    for (k = 0u; k < 128u; ++k) if ((w->image[512u + k] & 0x1Fu) == it) return 1u;
+    return 0u;
+}
+
+/* Fill ware[slot] / price[slot] from the floor's shop stream; the other
+ * slots stay and are never duplicated (big wares). */
+static void shop_fill_slot(const GgWork *w, unsigned char ware[3], unsigned char price[3], unsigned char slot)
+{
     const unsigned char f = w->run.identity.current_dungeon;
-    unsigned char award[3];
+    const unsigned char sold = w->run.shop_sold[f];
+    const unsigned char x = live_extra();
+    GgInv v;
     uint32_t s = 0u;
-    unsigned char n = 0u, tries, i;
+    unsigned char pass, k, a, it;
+    capture_inv(&v);
     (void)gg_stream_seed(&w->run.identity, f, GG_STREAM_SHOP, &s);
-    for (tries = 0u; n < 2u && tries < 80u; ++tries) {
-        unsigned char a, dup = 0u;
-        s = mix(s + tries + 1u);
-        a = next_tier(&w->entry_inv, big[s % sizeof big]);
-        if (a == GG_IT_NONE || ware_item(a) == 0xFFu ||
-            !useful_for(&w->entry_inv, w->entry_extra, a)) continue;
-        for (i = 0u; i < n; ++i) if (award[i] == a) dup = 1u;
-        if (dup) continue;
-        award[n] = a;
-        price[n] = roll_price(&s, a);
-        ++n;
+    {   /* T-442: second shop of a floor = its own stream (first unchanged). */
+        const unsigned char si = shop_index(w, (unsigned char)F_ram_00EB_R);
+        if (si) s = mix(s ^ ((uint32_t)si * 0x27D4EB2Fu));
     }
-    for (tries = 0u; n < 3u && tries < 8u; ++tries) {
-        unsigned char a;
-        s = mix(s + 0x51u + tries);
-        a = small[s % sizeof small];
-        if (a == AW_ARROWS10 && !(game_profile_is_remix() && w->entry_inv.bow)) continue;
-        award[n] = a;
-        price[n] = roll_price(&s, a);
-        ++n;
+    s = mix(s ^ ((uint32_t)(sold >> SHOP_COUNT_SHIFT) * 0x9E3779B9u) ^ ((uint32_t)(slot + 1u) * 0x85EBCA6Bu));
+    if (slot < 2u) {
+        for (pass = 0u; pass < 2u; ++pass) {      /* pass 1 admits a second heart */
+            for (k = 0u; k < 2u * (unsigned char)sizeof k_shop_big; ++k) {
+                /* Seeded probes first, then every entry once (never empty). */
+                const unsigned char idx = k < sizeof k_shop_big ?
+                    (unsigned char)(mix(s + k) % sizeof k_shop_big) : (unsigned char)(k - sizeof k_shop_big);
+                a = next_tier(&v, k_shop_big[idx]);
+                if (a == GG_IT_NONE) continue;
+                it = ware_item(a);
+                if (it == 0xFFu || !useful_for(&v, x, a) || shop_on_shelf(ware, slot, it) || floor_holds(w, it)) continue;
+                if (a == GG_IT_HEART && (sold & SHOP_HEART_SOLD) && !pass) continue;
+                s = mix(s + k + 7u);
+                ware[slot] = it;
+                price[slot] = roll_price(&s, a);
+                return;
+            }
+        }
     }
-    while (n < 3u) { award[n] = GG_IT_BOMBS; price[n] = roll_price(&s, GG_IT_BOMBS); ++n; }
+    for (k = 0u; k < 8u; ++k) {
+        s = mix(s + 0x51u + k);
+        a = k_shop_small[s % sizeof k_shop_small];
+        if (a == AW_ARROWS10 && !(game_profile_is_remix() && v.bow)) continue;
+        ware[slot] = ware_item(a);
+        price[slot] = roll_price(&s, a);
+        return;
+    }
+    ware[slot] = GG_IT_BOMBS;
+    price[slot] = roll_price(&s, GG_IT_BOMBS);
+}
+
+/* Refill every empty or no-longer-useful slot; returns a changed-slot mask. */
+static unsigned char shop_refill(const GgWork *w, unsigned char ware[3], unsigned char price[3])
+{
+    const unsigned char x = live_extra();
+    GgInv v;
+    unsigned char i, mask = 0u;
+    capture_inv(&v);
     for (i = 0u; i < 3u; ++i) {
-        const unsigned char gone = (unsigned char)(i < 2u &&
-            ((w->run.shop_sold[f] & (1u << i)) || !award_useful(award[i])));
-        ware[i] = gone ? 0x3Fu : ware_item(award[i]);
-        if (gone) price[i] = 0u;
+        const unsigned char it = (unsigned char)(ware[i] & 0x3Fu);
+        if (it != 0x3Fu && (shop_small_item(it) || useful_for(&v, x, it))) continue;
+        ware[i] = 0x3Fu;
+        mask = (unsigned char)(mask | (1u << i));
     }
+    for (i = 0u; i < 3u; ++i)
+        if (mask & (1u << i)) shop_fill_slot(w, ware, price, i);
+    return mask;
+}
+
+/* T-443 Compass / Golden Compass marks (user 2026-11-06). A big item is
+ * one of the generator's treasure pool (want_treasure); the boss heart and
+ * the Triforce are not marked. Read from the installed floor image, so every
+ * room item (clear reward, mini-boss gift, any extra treasure room) and every
+ * item cellar (marked on the room whose stairs lead down) counts until the
+ * item is taken (room flag $10, the cellar's own room for a cellar). Shop and
+ * gambling rooms follow gg_room_cave_person. */
+#define GG_BIG_ITEMS ((1ul << GG_IT_BOOMERANG) | (1ul << GG_IT_MBOOMERANG) | (1ul << GG_IT_BOW) | \
+                      (1ul << GG_IT_SARROWS) | (1ul << GG_IT_BCANDLE) | (1ul << GG_IT_RCANDLE) | \
+                      (1ul << GG_IT_LADDER) | (1ul << GG_IT_BRING) | (1ul << GG_IT_RRING) | \
+                      (1ul << GG_IT_WSWORD) | (1ul << GG_IT_HEART) | (1ul << GG_IT_MSHIELD) | \
+                      (1ul << GG_IT_WAND) | (1ul << GG_IT_BOOK) | (1ul << GG_IT_MKEY) | (1ul << GG_IT_RECORDER) | \
+                      (1ul << GG_IT_GX))   /* T-447 Gauntlet items */
+
+static unsigned char big_item_left(const GgWork *w, unsigned char room)
+{
+    const unsigned char it = (unsigned char)(w->image[512u + room] & 0x1Fu);
+    return (unsigned char)(((GG_BIG_ITEMS >> it) & 1ul) && !uw_map_room_item_taken(room));
+}
+
+static void marks_build(GgWork *w, unsigned char *m)
+{
+    const unsigned char *const info = w->image + GG_BLOCK_BYTES;
+    unsigned char c, i;
+    for (c = 0u; c < GG_CELLS; ++c) {
+        const unsigned char room = GG_ROOM_ID(c);
+        unsigned char k = GG_MARK_NONE;
+        if (w->floor.src[c]) {
+            const unsigned char person = gg_room_cave_person(room);
+            if (person == GG_CAVE_SHOP) k = GG_MARK_SHOP;
+            else if (person == GG_CAVE_GAMBLE) k = GG_MARK_GAMBLE;
+            else if (room != info[0x3Eu] && big_item_left(w, room)) k = GG_MARK_ITEM;
+        }
+        m[c] = k;
+    }
+    for (i = 0u; i < 10u; ++i) {
+        const unsigned char cellar = info[0x34u + i];
+        unsigned char a;
+        if (cellar >= 0x80u) continue;
+        a = w->image[cellar];
+        if (a >= 0x80u || (a & 0x08u) || m[GG_CELL_OF(a)] != GG_MARK_NONE) continue;
+        if (big_item_left(w, cellar)) m[GG_CELL_OF(a)] = GG_MARK_ITEM;
+    }
+}
+
+const unsigned char *gg_marks(unsigned char *epoch)
+{
+    GgWork *w = g_gg_active ? work() : 0;
+    unsigned char room, bits, c, m[GG_CELLS], diff = 0u;
+    if (!w) return 0;
+    room = (unsigned char)F_ram_00EB_R;
+    bits = (unsigned char)((uw_map_room_item_taken(room) ? 0x10u : 0u) |
+                           (w->run.identity.current_dungeon & 0x0Fu) | (w->run.in_crypt ? 0x20u : 0u));
+    if (!w->mark_ok || room != w->mark_room || bits != w->mark_bits) {
+        marks_build(w, m);
+        for (c = 0u; c < GG_CELLS; ++c)
+            if (m[c] != w->mark[c]) { w->mark[c] = m[c]; diff = 1u; }
+        if (diff || !w->mark_ok) ++w->mark_epoch;
+        w->mark_room = room; w->mark_bits = bits; w->mark_ok = 1u;
+    }
+    if (epoch) *epoch = w->mark_epoch;
+    return w->mark;
 }
 
 unsigned char gg_room_cave_person(unsigned char room)
 {
     GgWork *w = g_gg_active ? work() : 0;
-    if (!w || room == GG_NO_ROOM) return 0u;
-    if (room == w->floor.shop) return GG_CAVE_SHOP;
-    if (room == w->floor.gamble) return GG_CAVE_GAMBLE;
+    unsigned char r;
+    if (!w || room >= 0x80u || (room & 0x08u)) return 0u;
+    /* T-442: floors 4+ may hold several shops / gambling rooms. */
+    r = w->floor.role[GG_CELL_OF(room)];
+    if (r == GG_ROLE_SHOP) return GG_CAVE_SHOP;
+    if (r == GG_ROLE_GAMBLE) return GG_CAVE_GAMBLE;
     return 0u;
+}
+
+/* T-442: 0-based index of shop room `room` among the floor's shops (cell
+ * order), so a second shop on floors 4+ draws its own wares. */
+static unsigned char shop_index(const GgWork *w, unsigned char room)
+{
+    unsigned char c, k = 0u;
+    if (room >= 0x80u || (room & 0x08u)) return 0u;
+    for (c = 0u; c < GG_CELL_OF(room); ++c) if (w->floor.role[c] == GG_ROLE_SHOP) ++k;
+    return k;
+}
+
+unsigned char gg_shop_here(void)
+{
+    return (unsigned char)(g_gg_active &&
+                           gg_room_cave_person((unsigned char)F_ram_00EB_R) == GG_CAVE_SHOP);
 }
 
 void gg_shop_stock(unsigned char ware[3], unsigned char price[3])
 {
     GgWork *w = g_gg_active ? work() : 0;
     unsigned char i;
-    if (w) { build_shop(w, ware, price); return; }
     for (i = 0u; i < 3u; ++i) { ware[i] = 0x3Fu; price[i] = 0u; }
+    if (w) (void)shop_refill(w, ware, price);
 }
 
-unsigned char gg_shop_ware_taken(unsigned char ware)
+unsigned char gg_shop_refill(unsigned char ware[3], unsigned char price[3])
 {
-    GgWork *w = g_gg_active ? work() : 0;
-    if (!w || ware >= 2u || (unsigned char)F_ram_00EB_R != w->floor.shop) return 0u;
-    w->run.shop_sold[w->run.identity.current_dungeon] |= (unsigned char)(1u << ware);
-    return 1u;
+    GgWork *w = gg_shop_here() ? work() : 0;
+    return w ? shop_refill(w, ware, price) : 0u;
+}
+
+void gg_shop_bought(unsigned char item)
+{
+    GgWork *w = gg_shop_here() ? work() : 0;
+    unsigned char *sold;
+    if (!w) return;
+    sold = &w->run.shop_sold[w->run.identity.current_dungeon];
+    *sold = (unsigned char)((((*sold >> SHOP_COUNT_SHIFT) + 1u) << SHOP_COUNT_SHIFT) |
+                            (*sold & SHOP_HEART_SOLD) | (item == GG_IT_HEART ? SHOP_HEART_SOLD : 0u));
+}
+
+/* Gauntlet shop / gambling rooms (user 2026-11-06: walk anywhere): no
+ * cave-style line below the old man; his body and both fires are solid
+ * 16x16 boxes. Clears the move bits [0F] (as ResetMovingDir) when the step
+ * would enter a box Link is not already in. Runs in Link's walker for every
+ * player (the multiplayer loop swaps each player's position into it). */
+static unsigned char box_hit(unsigned char ax, unsigned char ay, unsigned char bx, unsigned char by)
+{
+    const int dx = (int)ax - (int)bx, dy = (int)ay - (int)by;
+    return (unsigned char)(dx > -16 && dx < 16 && dy > -16 && dy < 16);
+}
+
+void gg_cave_bodies_block(void)
+{
+    const unsigned char d = (unsigned char)(F_ram_000F_R & 0x0Fu);
+    unsigned char x, y, nx, ny, slot;
+    if (!g_gg_active || !d || !gg_room_cave_person((unsigned char)F_ram_00EB_R)) return;
+    x = (unsigned char)F_ram_0070_R4(0u);
+    y = (unsigned char)F_ram_0084_R4(0u);
+    nx = (unsigned char)(x + ((d & 0x01u) ? 2u : 0u) - ((d & 0x02u) ? 2u : 0u));
+    ny = (unsigned char)(y + ((d & 0x04u) ? 2u : 0u) - ((d & 0x08u) ? 2u : 0u));
+    for (slot = 1u; slot <= 3u; ++slot) {
+        const unsigned char t = (unsigned char)ENEMY_TYPE(slot);
+        const unsigned char bx = (unsigned char)F_ram_0070_R4(slot), by = (unsigned char)F_ram_0084_R4(slot);
+        if (slot == 1u ? t < 0x6Au : t != 0x40u) continue;   /* person / StandingFire */
+        if (box_hit(nx, ny, bx, by) && !box_hit(x, y, bx, by)) { F_ram_000F_R = 0u; return; }
+    }
 }
 
 static unsigned char row_of(unsigned char i) { return (unsigned char)(10u + 2u * i); }
@@ -1192,9 +1371,9 @@ unsigned char gg_clear_drop_claim(unsigned char room, unsigned char *roll)
     uint32_t s;
     if (!w || room >= 0x80u || (room & 0x08u)) return 0u;
     f = &w->floor;
-    if (room == f->start || room == f->boss || room == f->exit || room == f->shop ||
-        room == f->gamble || room == f->miniboss) return 0u;
+    if (room == f->start || room == f->boss || room == f->exit) return 0u;
     cell = GG_CELL_OF(room);
+    if (f->role[cell] != GG_ROLE_NONE) return 0u;   /* shops, gambling, mini-bosses, island (T-442) */
     if (!f->src[cell]) return 0u;
     bit = (unsigned char)(1u << (cell & 7u));
     if (w->clear_drop[cell >> 3] & bit) return 0u;
@@ -1263,4 +1442,64 @@ const unsigned char *gg_wall_face(unsigned char dir)
         { 0xF5,0xDC,0xDC,0xF5,0xDC,0xDC,0xF5,0xDC,0xDC,0xF5,0xDC,0xDC },
     };
     return dir < 4u ? k_wall[dir] : 0;
+}
+
+/* T-442: 1 when `room` is the current floor's water-island item room. */
+unsigned char gg_island_room(unsigned char room)
+{
+    GgWork *w = g_gg_active ? work() : 0;
+    if (!w || room >= 0x80u || (room & 0x08u)) return 0u;
+    return (unsigned char)(w->floor.role[GG_CELL_OF(room)] == GG_ROLE_ISLAND);
+}
+
+/* T-442: the magic boomerang fetches the island room's item in both
+ * profiles (Remix already lets it take every room item, T-418). */
+unsigned char gg_island_boomerang(void)
+{
+    return (unsigned char)(g_gg_active && INV(0x0675u) != 0u && gg_island_room((unsigned char)F_ram_00EB_R));
+}
+
+/* T-447: Gauntlet item ids (gg_item_art.h, art index order) <-> awards.
+ * A room item or shop ware with one of these ids is a world object with its
+ * own sprite; taking it grants the award. */
+static const unsigned char k_gia_award[GIA_COUNT] = {
+    AW_GLASS, AW_BOOTS, AW_SPIN, AW_DRING, AW_DYNAMITE, AW_BAG_QUIVER,
+    AW_LIGHT_ARROW, AW_GMAP, AW_GCOMPASS, AW_GSHIELD, AW_PURPLE
+};
+
+/* Gauntlet item id -> award (caller checked gia_of_item). */
+unsigned char gg_award_of_item(unsigned char item_id)
+{
+    return k_gia_award[gia_of_item(item_id)];
+}
+
+/* Award -> Gauntlet item id, 0xFF when the award has no world item. */
+unsigned char gg_item_of_award(unsigned char a)
+{
+    unsigned char i;
+    for (i = 0u; i < GIA_COUNT; ++i) if (k_gia_award[i] == a) return gia_item(i);
+    return 0xFFu;
+}
+
+void gg_award_ext_item(unsigned char item_id)
+{
+    const unsigned char g = gia_of_item(item_id);
+    const unsigned char pickup = (unsigned char)F_ram_0505_R2, timer = (unsigned char)F_ram_0506_R2;
+    if (g == 0xFFu) return;
+    give(k_gia_award[g]);
+    /* give() is the menu path (no hold pose); TakeItem keeps its lift. */
+    F_ram_0505_R2 = pickup;
+    F_ram_0506_R2 = timer;
+}
+
+/* T-447: room item id of `room` as loaded (boss_framework.c, LevelBlock attr
+ * E & $1F): GG_IT_GX in a Gauntlet floor names a Gauntlet item id. */
+unsigned char gg_room_item(unsigned char room, unsigned char item)
+{
+    GgWork *w;
+    unsigned char k;
+    if (item != GG_IT_GX || !g_gg_active || !(w = work())) return item;
+    for (k = 0u; k < w->floor.gx_count; ++k)
+        if (w->floor.gx_room[k] == room) return w->floor.gx_item[k];
+    return GG_IT_NONE;
 }

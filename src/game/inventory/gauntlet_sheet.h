@@ -36,7 +36,7 @@ unsigned char gauntlet_sheet_at_left_edge(unsigned char slot);
 unsigned char gauntlet_sheet_row_of(unsigned char slot);
 /* Leftmost selectable slot of `row`, else of the other row; 0xFF none. */
 unsigned char gauntlet_sheet_enter_row(unsigned char row);
-/* Gold copies of map/compass/shield art into the sheet's tint tiles. */
-void gauntlet_sheet_upload_tints(const unsigned char *inventory_chr);
+/* T-447: (re)upload the Gauntlet item art the sheet draws. */
+void gauntlet_sheet_upload_art(void);
 
 #endif /* GAUNTLET_SHEET_H */

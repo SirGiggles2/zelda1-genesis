@@ -55,13 +55,32 @@ unsigned char gg_shop_room(void);
 #define GG_CAVE_SHOP_AS 0x77u
 /* Cave type for the old man of `room`, 0 = not a Gauntlet shop/gamble room. */
 unsigned char gg_room_cave_person(unsigned char room);
-/* 1 when slot-1 type `t` is a Gauntlet shop/gambling old man (cave person
- * $6A+ in a dungeon room): Link stops below his row as in a cave. */
-static inline unsigned char gg_cave_person_blocks(unsigned char t) { return (unsigned char)(g_gg_active && t >= 0x6Au); }
-/* Shop wares (Z1 item ids, $3F = none) and prices of the current floor. */
+/* T-442: 1 when `room` is the current floor's water-island item room (its
+ * room item may also be taken by Link's boomerang, gauntlet_clear_drop.c). */
+unsigned char gg_island_room(unsigned char room);
+/* T-442: 1 in the island room while the magic boomerang is owned: the
+ * shared boomerang takes the room item on touch (cave_try_take_item). */
+unsigned char gg_island_boomerang(void);
+/* T-443 Compass / Golden Compass map marks: per generated cell (row * 8 +
+ * col) of the current floor, GG_MARK_*. Callers gate on the compass. The
+ * table changes only when *epoch changes. 0 when no run. */
+#define GG_MARK_NONE 0u
+#define GG_MARK_SHOP 1u     /* gold */
+#define GG_MARK_ITEM 2u     /* green: big item in the room or its item cellar */
+#define GG_MARK_GAMBLE 3u   /* purple */
+const unsigned char *gg_marks(unsigned char *epoch);
+/* Shop wares (Z1 item ids) and prices of the current floor: always three. */
 void gg_shop_stock(unsigned char ware[3], unsigned char price[3]);
-/* A shop ware was bought: 1 = it is sold out for the floor (hide it). */
-unsigned char gg_shop_ware_taken(unsigned char ware);
+/* 1 in the current floor's Gauntlet shop room. */
+unsigned char gg_shop_here(void);
+/* Gauntlet shop: refill empty ($3F) or no-longer-useful slots; returns the
+ * changed-slot mask (0 outside the shop). */
+unsigned char gg_shop_refill(unsigned char ware[3], unsigned char price[3]);
+/* Gauntlet shop: a ware (Z1 item id) was bought. */
+void gg_shop_bought(unsigned char item);
+/* Gauntlet shop / gambling rooms: Link's walker step; the old man and both
+ * fires are solid (clears the move bits [0F]); no line below the old man. */
+void gg_cave_bodies_block(void);
 
 /* File Select row 2: begin a new run for the selected file (the profile is
  * loaded first by the normal handoff). Returns 0 if the run cannot start. */

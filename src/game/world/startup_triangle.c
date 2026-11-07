@@ -5,6 +5,7 @@
  */
 #include "startup_triangle.h"
 #include "../items/combo_art.h"
+#include "../items/gg_item_art.h"
 #include "../../abi/render_abi.h"
 
 typedef struct {
@@ -42,6 +43,7 @@ unsigned char startup_triangle_tick(void)
          * Restore the overlapping persistent fire/diagonal banks before
          * gameplay resumes. The finish flush restores maps, not patterns. */
         combo_art_upload((const unsigned char *)0);
+        gg_item_art_upload();   /* T-447: 1440..1459 under the masks */
         s_state = 0u;
         return 1u;
     }

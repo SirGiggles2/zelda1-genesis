@@ -20,6 +20,7 @@
 #include "../../state/game_profile.h"
 #include "../../state/player_state.h"
 #include "../gauntlet/gauntlet_runtime.h"   /* gg_active */
+#include "gg_item_art.h"                     /* T-447 Gauntlet item ids */
 
 /* NES source: Redux arrows.asm:ShopArrow / GiveArrowDrop.
  * Drained C: item_take_item / existing native cave and dropped-item paths.
@@ -224,6 +225,11 @@ void item_take_item_for_player(unsigned char item_id, unsigned char player)
         ITEM_FREEZE_FLAG = 0x80u;
         ITEM_SFX_SECONDARY = 8u;
         ITEM_PICKUP_ID = item_id;
+    }
+    /* T-447: Gauntlet item ids $25.. are awards, not inventory slots. */
+    if (gia_of_item(item_id) != 0xFFu) {
+        gg_award_ext_item(item_id);
+        return;
     }
     const unsigned char idx = (unsigned char)(item_id & 0x3Fu);
     /* ItemIdToSlot/ItemIdToDescriptor have 36 base entries; mask to safe

@@ -37,6 +37,7 @@
 #include "items/arrow_diag_chr.h"         /* T-260 diagonal arrow */
 #include "items/combo_ram.h"              /* T-260 burst sprites */
 #include "items/combo_art.h"
+#include "items/gg_item_art.h"         /* T-447 Gauntlet item art */
 #include "enemy_loop.h"   /* ENEMY_LOOP_SLOT_FIRST/LAST */
 #include "enemy_state.h"  /* ENEMY_X, ENEMY_Y, ENEMY_ALIVE_FLAG, ENEMY_THROWER_SLOT */
 #include "../../state/game_profile.h"
@@ -761,6 +762,7 @@ static unsigned char s_pt1_pal[PT1_PAIR_SLOTS];
 static unsigned char s_pt1_lvl[PT1_PAIR_SLOTS];
 static unsigned char s_pt1_variant[PT1_PAIR_SLOTS];
 static unsigned char s_pt1_used[PT1_PAIR_SLOTS];
+static unsigned char s_pt1_tick[PT1_PAIR_SLOTS]; /* FrameCounter low byte of last use */
 static unsigned char s_pt1_next;
 
 /* T-172: CHR cache fills (sub-palette 3 copies, PT1 pairs) are built in
@@ -809,13 +811,22 @@ static unsigned short pt1_pair(unsigned char nes_tile, unsigned char sub_pal)
     const unsigned char top = (unsigned char)(nes_tile & 0xFEu);
     const unsigned char lvl = F_ram_0010;
     const unsigned char variant = roomrom_sprites_item_chr_variant();
+    const unsigned char now = (unsigned char)F_ram_0015_R;
     unsigned char i, k;
     for (i = 0u; i < PT1_PAIR_SLOTS; ++i) {
         if (s_pt1_used[i] && s_pt1_tile[i] == top && s_pt1_pal[i] == sub_pal &&
-            s_pt1_lvl[i] == lvl && s_pt1_variant[i] == variant)
+            s_pt1_lvl[i] == lvl && s_pt1_variant[i] == variant) {
+            s_pt1_tick[i] = now;
             return (unsigned short)(ROOMROM_PT1_PAIR_TILE_BASE + 2u * i);
+        }
     }
-    i = (unsigned char)(s_pt1_next++ % PT1_PAIR_SLOTS);
+    /* Round-robin victim, skipping pairs a sprite already took this tick:
+     * refilling one would draw that sprite with the new pair's art. */
+    for (k = 0u; k < PT1_PAIR_SLOTS; ++k) {
+        i = (unsigned char)(s_pt1_next++ % PT1_PAIR_SLOTS);
+        if (!s_pt1_used[i] || s_pt1_tick[i] != now) break;
+    }
+    s_pt1_tick[i] = now;
     {
         unsigned long *buf = chr_stage_take();
         if (buf) {
@@ -885,6 +896,7 @@ filled:
  * change), and not filled while one is running. */
 #define SP3_PAIRS (ROOMROM_SUBPAL3_PAIR_TILE_COUNT / 2u)
 static unsigned short s_sp3_src[SP3_PAIRS];     /* source tile + 1; 0 = free */
+static unsigned char s_sp3_tick[SP3_PAIRS];     /* FrameCounter low byte of last use */
 static unsigned short s_sp3_key = 0xFFFFu;
 /* 4bpp byte -> both pixels +12 when 1..3 (sub-palette 3 in PAL1 12..15). */
 static const unsigned char k_sp3_lut[256] = {
@@ -1051,7 +1063,45 @@ static unsigned short __attribute__((noinline)) sp3_fill(unsigned short src, uns
     return (unsigned short)(ROOMROM_SUBPAL3_PAIR_TILE_BASE + 2u * i);
 }
 
-/* Direct-mapped by the pair index (src / 2): one compare per sprite
+/* Miss path. The home entry is refilled only when no sprite took it this
+ * tick: two sources sharing a home index in one frame (the rod's magic
+ * shot on its sub-palette 3 frame, FrameCounter & 3 == 3, and a Zol) made
+ * the earlier sprite draw the later one's art, since both SAT entries
+ * pointed at the one pair. A displaced source lives in another entry
+ * (free first, then one idle since before the previous tick, then any not
+ * used this tick); 0xFFFF only when all 32 pairs are in use this tick. */
+static unsigned short __attribute__((noinline)) sp3_miss(unsigned short src,
+                                                          unsigned char home)
+{
+    const unsigned short want = (unsigned short)(src + 1u);
+    const unsigned char now = (unsigned char)F_ram_0015_R;
+    const unsigned char prev = (unsigned char)(now - 1u);
+    unsigned char i, victim = home;
+    unsigned short r;
+    for (i = 0u; i < SP3_PAIRS; ++i) {
+        if (s_sp3_src[i] == want) {
+            s_sp3_tick[i] = now;
+            return (unsigned short)(ROOMROM_SUBPAL3_PAIR_TILE_BASE + 2u * i);
+        }
+    }
+    if (s_sp3_src[home] != 0u && s_sp3_tick[home] == now) {
+        unsigned char idle = 0xFFu, other = 0xFFu;
+        victim = 0xFFu;
+        for (i = 0u; i < SP3_PAIRS; ++i) {
+            if (s_sp3_src[i] == 0u) { victim = i; break; }
+            if (s_sp3_tick[i] == now) continue;
+            if (s_sp3_tick[i] != prev) { if (idle == 0xFFu) idle = i; }
+            else if (other == 0xFFu) other = i;
+        }
+        if (victim == 0xFFu) victim = (idle != 0xFFu) ? idle : other;
+        if (victim == 0xFFu) return 0xFFFFu;
+    }
+    r = sp3_fill(src, victim);
+    if (r != 0xFFFFu) s_sp3_tick[victim] = now;
+    return r;
+}
+
+/* Home entry is the pair index (src / 2): one compare per sprite on a hit
  * (T-172: a linear search cost room $38 ~60 instructions a frame). */
 static inline unsigned short sp3_pair(unsigned short src)
 {
@@ -1062,9 +1112,11 @@ static inline unsigned short sp3_pair(unsigned short src)
         s_sp3_stamp = (unsigned short)F_ram_0015_R;
         sp3_validate();
     }
-    if (s_sp3_src[i] == (unsigned short)(src + 1u))
+    if (s_sp3_src[i] == (unsigned short)(src + 1u)) {
+        s_sp3_tick[i] = (unsigned char)F_ram_0015_R;
         return (unsigned short)(ROOMROM_SUBPAL3_PAIR_TILE_BASE + 2u * i);
-    return sp3_fill(src, i);
+    }
+    return sp3_miss(src, i);
 }
 
 static inline unsigned short translate_tile(unsigned char nes_tile,
@@ -1122,6 +1174,9 @@ static inline unsigned short translate_tile(unsigned char nes_tile,
         if (nes_tile == RED_RUPEE_NES_TILE)
             return (unsigned short)(ROOMROM_ITEM_TILE_BASE +
                                     RED_RUPEE_ATLAS_IDX);
+        /* T-447: Gauntlet item art, resident 8x16 pairs (gg_item_art.h). */
+        if (gia_is_nes_tile(nes_tile))
+            return gia_vram_tile((unsigned char)(nes_tile - GIA_NES_TILE_BASE));
         /* T-260: user-drawn diagonal arrow columns (Remix burst bomb). */
         if (nes_tile == ARROW_DIAG_LEFT_NES_TILE)
             return (unsigned short)(ROOMROM_ITEM_TILE_BASE +

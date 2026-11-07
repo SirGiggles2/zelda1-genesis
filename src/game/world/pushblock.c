@@ -28,6 +28,7 @@
 #include "dyn_tile_dispatch.h"         /* dyn_tile_change_tile_obj_tiles */
 #include "object_dispatch.h"           /* object_move_object */
 #include "../dungeon/uw_render.h"      /* UW collision tables */
+#include "../gauntlet/gauntlet_runtime.h" /* T-443 magnifying glass */
 
 #define PB_SLOT 11u                                    /* where the game creates it */
 #define PB_OBJ_X(s)           F_ram_0070_R4((s))
@@ -133,11 +134,25 @@ static void pb_moving(unsigned int slot)
     if (s_pb_complete_count < 0xFFu) s_pb_complete_count++;
 }
 
+/* T-443 magnifying glass (Gauntlet, user 2026-11-06): with the glass an
+ * unpushed block blinks, 32 frames in palette line 3 and 32 in its own
+ * colours, so it reads as movable. Presentation only: the square's tiles,
+ * collision and push rules are unchanged; a push redraws the square
+ * (ChangeTileObjTiles), and only toggle frames write the plane. */
+static void pb_glass_hint(unsigned int slot)
+{
+    const unsigned char f = (unsigned char)F_ram_0015_R;   /* FrameCounter */
+    if (!gg_active() || gg_secrets_hidden() || (unsigned char)F_ram_0012_R != 0x05u || (f & 0x1Fu)) return;
+    roomrom_uw_room_render_tint_block((unsigned char)(((unsigned char)PB_OBJ_X(slot) & 0xF0u) >> 3),
+        (unsigned char)(((unsigned char)((unsigned char)PB_OBJ_Y(slot) & 0xF0u) - 0x40u) >> 3),
+        (f & 0x20u) ? 3u : 0xFFu);
+}
+
 /* UpdateBlock: object loop handler for type $68 (enemy_loop.c). */
 void roomrom_pushblock_update(unsigned int slot)
 {
     switch ((unsigned char)PB_OBJ_STATE(slot) & 0x03u) {
-    case 0u: pb_idle(slot); break;
+    case 0u: pb_glass_hint(slot); pb_idle(slot); break;
     case 1u: pb_moving(slot); break;
     default: break;                                          /* UpdateBlock2Done */
     }

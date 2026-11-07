@@ -93,6 +93,7 @@ void boss_framework_room_init(unsigned char room_id)
     /* Z_05.asm:8176-8183 — pull room item from LBA_E low 5 bits. */
     attrs_e = (unsigned char)DUNGEON_LBA_E(room_id);
     item_id = (unsigned char)(attrs_e & BOSS_LBA_E_ITEM_MASK);
+    item_id = gg_room_item(room_id, item_id);   /* T-447 Gauntlet item ids */
     if (item_id == BOSS_ITEM_ID_MASTER_SWORD_PLACEHOLDER) {
         /* "No item" stand-in. Deactivate object but still write the id. */
         deactivate = 1u;

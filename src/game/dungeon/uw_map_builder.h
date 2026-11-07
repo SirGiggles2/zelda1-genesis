@@ -31,6 +31,7 @@ unsigned char uw_map_rotation(unsigned char level);       /* low nibble */
 unsigned char uw_map_triforce_room(unsigned char level);  /* $6BAE */
 /* World-flag bit $20 (visited) of room in the installed level (T-257). */
 unsigned char uw_map_room_visited(unsigned char room);
+unsigned char uw_map_room_item_taken(unsigned char room);
 /* NES CalcOpenDoorwayMask: open doorways, up $08 down $04 left $02 right $01. */
 unsigned char uw_map_room_doors(unsigned char room);
 

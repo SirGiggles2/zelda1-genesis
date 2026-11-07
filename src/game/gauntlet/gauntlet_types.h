@@ -37,6 +37,10 @@ typedef struct {
     unsigned char count, start, boss, exit;
 } GgLayout;
 
+/* T-447: Gauntlet-item treasures per floor (boss, mini-bosses, island,
+ * hard room, item cellars, treasure rooms, map/compass stand-ins). */
+#define GG_GX_MAX 16u
+
 /* Current floor (persistent while the floor is installed). */
 typedef struct {
     unsigned short src[GG_CELLS];      /* catalog index + 1, 0 = unused cell */
@@ -49,7 +53,27 @@ typedef struct {
     unsigned char boss_kind;           /* GG_BOSS_* */
     unsigned char miniboss;            /* second boss room (treasure gift), 255 = none */
     unsigned char hard_room;           /* crowded room whose clear drops a treasure, 255 = none */
+    /* T-442 (appended: probes read the fields above at fixed offsets).
+     * shop / gamble / miniboss above are the first room of their role;
+     * role[] names every room of every role (floors 4+ may hold several). */
+    unsigned char island;              /* first water-island item room, 255 = none */
+    unsigned char role[GG_CELLS];      /* GG_ROLE_* per cell */
+    /* T-447 (appended): rooms holding a Gauntlet item id (gg_item_art.h);
+     * their LevelBlock attr E holds GG_IT_GX. */
+    unsigned char gx_count;
+    unsigned char gx_room[GG_GX_MAX];
+    unsigned char gx_item[GG_GX_MAX];
 } GgFloor;
+
+
+#define GG_ROLE_NONE 0u
+#define GG_ROLE_SHOP 1u
+#define GG_ROLE_GAMBLE 2u
+#define GG_ROLE_MINIBOSS 3u
+#define GG_ROLE_ISLAND 4u
+/* Floors 4+ (index 3+) may hold several shops, gambling rooms, mini-boss
+ * rooms and item cellars (user 2026-11-06); floors 1-3 hold one of each. */
+#define GG_MULTI_FLOOR 3u
 
 #define GG_BOSS_NORMAL 0u
 #define GG_BOSS_DODONGO 1u

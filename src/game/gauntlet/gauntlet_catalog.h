@@ -21,6 +21,11 @@ typedef struct {
      * room's stairs (stair square in front of, beside or diagonal to the
      * square in front of the door). Any door type there is refused. */
     unsigned char stair_doors;
+    /* T-442 water-island item room: bit r set when doorways of port_comp
+     * region r reach, over one ladder square of water ($F4), a walkable
+     * island holding room square (6,3) (item position 0, $89) that is
+     * ringed by water and unreachable on foot. 0 = not an island room. */
+    unsigned char island;
 } GgSrcRoom;
 
 typedef struct {

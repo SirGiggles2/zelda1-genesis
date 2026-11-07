@@ -579,7 +579,6 @@ void cave_update_talk_shop_or_door_charge(void)
         /* Take the ware. */
         progress_set_room_flag_uw_item_state();
         F_ram_0422_R2(i) = 0xFFu;  /* CAVE_WARE_ITEM(i) = 0xFF */
-        (void)gg_shop_ware_taken((unsigned char)i);   /* T-436 sold for the floor */
         /* Phase D4 (2026-05-24): wire item_take_item. Sets
          * ITEM_FREEZE_FLAG=$80 + ITEM_PICKUP_ID=item (cave is not
          * GAME_MODE 5) so existing held-item overlay drives the
@@ -938,7 +937,8 @@ void cave_try_take_item(unsigned int slot)
     /* T-418: available room rewards use the same grace, award, lift and
      * room-flag owner as body contact. Shop transactions never enter here.
      * The one shared boomerang attributes the reward to its actual caster. */
-    if (slot == CAVE_WARE_DRAW_SLOT && item_upgrade_boomerang()) {
+    /* T-442: and the Gauntlet water-island room's item (magic boomerang). */
+    if (slot == CAVE_WARE_DRAW_SLOT && (item_upgrade_boomerang() || gg_island_boomerang())) {
         const PlayerBoomerangState *b = &g_player_boomerang;
         if (b->owner < g_player_count && b->state != 0u &&
             (b->state & 0x80u) == 0u &&

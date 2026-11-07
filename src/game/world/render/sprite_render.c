@@ -41,6 +41,7 @@
 #include "green_rupee.h"
 #include "../../items/arrow_diag_chr.h"    /* T-260 diagonal arrow */
 #include "../../items/combo_art.h"
+#include "../../items/gg_item_art.h"   /* T-447 */
 #include "../../../state/game_profile.h"
 #include "platform_abi.h"                   /* nes_ram: CurLevel, RoomId */
 #include "../../dungeon/uw_render.h"        /* level / quest of the UW room */
@@ -584,6 +585,7 @@ void roomrom_sprites_upload_items_chr(void)
     /* T424: scene setup precedes gameplay profile activation. Prepare the
      * reserved combo bank here even when the mode flag is not live yet. */
     combo_art_upload(variant?core_redux_items_chr:&roomrom_atlas_items_x4[0][0]);
+    gg_item_art_upload();   /* T-447 Gauntlet item art */
     if (game_profile_is_remix()) {
         render_chr_upload((unsigned short)((ROOMROM_ITEM_TILE_BASE + ARROW_DIAG_LEFT_ATLAS) * 32u),
                           &arrow_diag_chr[0], 64u);

@@ -325,7 +325,7 @@ static void menu_icons_upload(void)
             *((volatile unsigned short *)0xC00000) =
                 (unsigned short)(((unsigned short)chr[t*32u+k] << 8) |
                                  chr[t*32u+k+1u]);
-    if (gg_active()) gauntlet_sheet_upload_tints(chr);
+    if (gg_active()) gauntlet_sheet_upload_art();
 }
 
 static void draw_cursor(void);   /* forward decl */

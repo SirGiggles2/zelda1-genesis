@@ -95,6 +95,8 @@ void roomrom_uw_room_render_write_tile_pat(unsigned char col, unsigned char row,
 void roomrom_uw_room_render_write_tile_nt(unsigned char col, unsigned char row,
                                           unsigned char raw_tile, unsigned char pal);
 void roomrom_uw_room_render_refresh_square(unsigned char col, unsigned char row);
+/* T-443: push-block square (top-left tile $B0) in palette line `line`, > 3 = own. */
+void roomrom_uw_room_render_tint_block(unsigned char col, unsigned char row, unsigned char line);
 void roomrom_uw_room_render_set_walkable(unsigned char col, unsigned char row,
                                          unsigned char val);
 void roomrom_uw_room_render_set_walkable_tile(unsigned char col,

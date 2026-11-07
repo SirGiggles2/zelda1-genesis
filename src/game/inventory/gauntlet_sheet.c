@@ -17,44 +17,13 @@
 #include "../../../engine/src/vram_layout.h"
 #include "../world/render/resident_art_map.h"
 #include "../../../engine/src/atlas/items_chr_x4.h"
+#include "../items/gg_item_art.h"   /* T-447 Gauntlet item art */
 
-/* ---- tint bank -----------------------------------------------------------
- * Gold copies of the map ($4C), compass ($6A) and Magical Shield ($56) art.
- * VRAM tiles 1268..1273: between the ring art bank (1250..1267,
- * inventory_render.c RING_OPAQUE_TILE_BASE) and the subscreen bank (1280).
- * Zero in every play/pause VRAM dump (Remix + Original, normal + Gauntlet,
- * build/t438_pause/{normal,gauntlet}/base) and referenced by no owner. */
-#define GS_TINT_TILE_BASE 1268u
-#define GS_TINT_MAP       0u
-#define GS_TINT_COMPASS   2u
-#define GS_TINT_SHIELD    4u
-#define GS_TINT_TILES     6u
-_Static_assert(GS_TINT_TILE_BASE >= 1250u + 18u, "tint bank after ring art");
-_Static_assert(GS_TINT_TILE_BASE + GS_TINT_TILES <= ROOMROM_SUBSCREEN_SPRITE_TILE_BASE,
-               "tint bank below the subscreen bank");
-/* Source colour 1/2/3 -> PAL1 index. Pause PAL1 (live CRAM, every level):
- * [3] = NES $17 brown, [10] = $27 gold-orange, [11] = $30 white. */
-static const unsigned char k_gold[4] = { 0u, 3u, 10u, 11u };
-
-extern const unsigned char common_chr[];
-
-static void upload_gold(unsigned char tint, const unsigned char *src)
+/* T-447: Gauntlet-only items draw their own NES-style art (gg_item_art.h,
+ * resident from gameplay boot; the pause re-uploads it with its icons). */
+void gauntlet_sheet_upload_art(void)
 {
-    unsigned char px[64], i;
-    for (i = 0u; i < 64u; ++i) {
-        const unsigned char b = src[i];
-        px[i] = (unsigned char)((k_gold[(b >> 4) & 3u] << 4) | k_gold[b & 3u]);
-    }
-    render_chr_upload((unsigned short)((GS_TINT_TILE_BASE + tint) * 32u), px, 64u);
-}
-
-void gauntlet_sheet_upload_tints(const unsigned char *inventory_chr)
-{
-    const unsigned char *common = roomrom_sprites_item_chr_variant()
-        ? core_redux_common_chr : common_chr;
-    upload_gold(GS_TINT_MAP, inventory_chr + 12u * 32u);      /* UW map $4C/$4D */
-    upload_gold(GS_TINT_COMPASS, inventory_chr + 10u * 32u);  /* UW compass $6A/$6B */
-    upload_gold(GS_TINT_SHIELD, common + 0x56u * 32u);        /* shield $56/$57 */
+    gg_item_art_upload();
 }
 
 /* ---- the table -------------------------------------------------------- */
@@ -66,12 +35,9 @@ void gauntlet_sheet_upload_tints(const unsigned char *inventory_chr)
 #define ART_BOW_ARROW   1u  /* arrow + bow side by side */
 #define ART_SWORD       2u  /* sword tier (HUD A box art) */
 #define ART_SHIELD      3u  /* Magical Shield $56 */
-#define ART_ITEM        4u  /* item atlas tile, arg = atlas index, narrow */
-#define ART_ITEM_MIRROR 5u  /* item atlas tile, mirrored pair */
 #define ART_DSPR        6u  /* subscreen bank tile, narrow */
 #define ART_DSPR_MIRROR 7u  /* subscreen bank tile, mirrored 7 px (compass) */
-#define ART_TINT        8u  /* gold copy, narrow (PAL1) */
-#define ART_TINT_MIRROR 9u  /* gold copy, mirrored 7 px (PAL1) */
+#define ART_GIA         8u  /* Gauntlet item art, arg = GIA_* index, narrow */
 
 #define PAL_AUTO 0xFFu
 
@@ -95,8 +61,11 @@ static unsigned char own_wand(void) { return hud_inventory_item_selectable(8u); 
 static unsigned char own_sword(void) { return (unsigned char)(INV(0u) != 0u); }
 static unsigned char own_mshield(void) { return (unsigned char)(F_ram_0676 == 1u); }
 static unsigned char own_gshield(void) { return (unsigned char)(F_ram_0676 >= 2u); }
-static unsigned char own_ring(void) { return (unsigned char)(INV(0x0Bu) != 0u); }
+static unsigned char own_ring(void) { return (unsigned char)(INV(0x0Bu) != 0u && INV(0x0Bu) < 3u); }
+static unsigned char own_purple(void) { return (unsigned char)(INV(0x0Bu) >= 3u); }
 static unsigned char own_dring(void) { return gg_diamond_ring(); }
+static unsigned char own_dynamite(void) { return gg_dynamite(); }
+static unsigned char own_bag_quiver(void) { return gg_bag_quiver(); }
 static unsigned char own_book(void) { return (unsigned char)(INV(0x0Au) != 0u); }
 static unsigned char own_mkey(void) { return (unsigned char)(INV(0x0Du) != 0u); }
 static unsigned char own_ladder(void) { return (unsigned char)(INV(0x0Cu) != 0u); }
@@ -121,24 +90,22 @@ static const GsEntry k_entries[] = {
     { GS_USABLE, 0x08u, ART_SLOT,      0x08u, PAL_AUTO, own_wand },
     { GS_GEAR, 0u, ART_SWORD,  0u, PAL_AUTO, own_sword },
     { GS_GEAR, 0u, ART_SHIELD, 0u, PAL_AUTO, own_mshield },
-    { GS_GEAR, 0u, ART_TINT,   GS_TINT_SHIELD, RENDER_PAL1, own_gshield },
+    { GS_GEAR, 0u, ART_GIA,    GIA_GSHIELD, PAL_AUTO, own_gshield },
     { GS_GEAR, 0u, ART_SLOT,   0x0Bu, PAL_AUTO, own_ring },
-    /* Old Man's Diamond Ring: ring art in sprite PAL0 = BG sub-pal 0
-     * white/grey/blue ($30/$00/$12), no ring art of its own. */
-    { GS_GEAR, 0u, ART_SLOT,   0x0Bu, RENDER_PAL0, own_dring },
+    { GS_GEAR, 0u, ART_GIA,    GIA_PURPLE, PAL_AUTO, own_purple },
+    { GS_GEAR, 0u, ART_GIA,    GIA_DRING, PAL_AUTO, own_dring },
     { GS_GEAR, 0u, ART_SLOT,   0x0Au, PAL_AUTO, own_book },
     { GS_GEAR, 0u, ART_SLOT,   0x0Du, PAL_AUTO, own_mkey },
     { GS_GEAR, 0u, ART_SLOT,   0x0Cu, PAL_AUTO, own_ladder },
-    /* No NES/Redux art exists for these three: closest resident item
-     * atlas art. Glass = round lens (atlas 46), boots = winged fairy
-     * (atlas 96, "Pegasus"), lightning spin = spark burst (atlas 108). */
-    { GS_GEAR, 0u, ART_ITEM,        ROOMROM_ITEM_TILE_CANDLE_FIRE_F2, RENDER_PAL2, own_glass },
-    { GS_GEAR, 0u, ART_ITEM,        ROOMROM_ITEM_TILE_FAIRY_SPARK_F0, RENDER_PAL2, own_boots },
-    { GS_GEAR, 0u, ART_ITEM_MIRROR, ROOMROM_ITEM_TILE_SWORD_SHOT_SPREAD, RENDER_PAL2, own_spin },
+    { GS_GEAR, 0u, ART_GIA,         GIA_GLASS, PAL_AUTO, own_glass },
+    { GS_GEAR, 0u, ART_GIA,         GIA_BOOTS, PAL_AUTO, own_boots },
+    { GS_GEAR, 0u, ART_GIA,         GIA_SPIN, PAL_AUTO, own_spin },
+    { GS_GEAR, 0u, ART_GIA,         GIA_DYNAMITE, PAL_AUTO, own_dynamite },
+    { GS_GEAR, 0u, ART_GIA,         GIA_BAG_QUIVER, PAL_AUTO, own_bag_quiver },
     { GS_GEAR, 0u, ART_DSPR,        12u, RENDER_PAL3, own_map },
-    { GS_GEAR, 0u, ART_TINT,        GS_TINT_MAP, RENDER_PAL1, own_gmap },
+    { GS_GEAR, 0u, ART_GIA,         GIA_GMAP, PAL_AUTO, own_gmap },
     { GS_GEAR, 0u, ART_DSPR_MIRROR, 10u, RENDER_PAL3, own_compass },
-    { GS_GEAR, 0u, ART_TINT_MIRROR, GS_TINT_COMPASS, RENDER_PAL1, own_gcompass },
+    { GS_GEAR, 0u, ART_GIA,         GIA_GCOMPASS, PAL_AUTO, own_gcompass },
 };
 #define GS_ENTRY_COUNT ((unsigned char)(sizeof k_entries / sizeof k_entries[0]))
 
@@ -146,7 +113,9 @@ static const GsEntry k_entries[] = {
 #define GS_ITEM_COLS 4u
 #define GS_ITEM_MAX  8u
 #define GS_GEAR_MAX  16u
-_Static_assert(sizeof k_entries / sizeof k_entries[0] <= GS_ITEM_MAX + GS_GEAR_MAX, "table fits");
+/* Four tier pairs never show together (magical/gold shield, ring/purple
+ * tunic, map/golden map, compass/golden compass): at most GEAR_MAX gear. */
+_Static_assert(sizeof k_entries / sizeof k_entries[0] <= GS_ITEM_MAX + GS_GEAR_MAX + 4u, "table fits");
 
 #define ROW_HEADER     1u
 #define ROW_BOX_TOP    3u
@@ -281,7 +250,10 @@ static void draw_art(const GsEntry *e, short x, short y)
         emit((short)(x + 8), y, mode == 1u ? (unsigned short)(a | 0x0800u) : (unsigned short)(a + 2u));
         return;
     case ART_BOW_ARROW:
-        if (INV(2u)) emit(x, y, inventory_pause_slot_attr(2u, &mode));
+        if (INV(2u) == 3u) {   /* Light Arrow: its own art (draw_item_icon) */
+            tile = draw_item_icon(2u, 3u, &attr8);   /* sets attr8 first */
+            emit(x, y, enemy_render_item_sat(tile, attr8));
+        } else if (INV(2u)) emit(x, y, inventory_pause_slot_attr(2u, &mode));
         if (INV(3u)) emit((short)(x + 8), y, inventory_pause_slot_attr(3u, &mode));
         return;
     case ART_SWORD:
@@ -300,22 +272,15 @@ static void draw_art(const GsEntry *e, short x, short y)
         tile = draw_item_icon(0x1Fu, 1u, &attr8);
         emit((short)(x + 4), y, enemy_render_item_sat(tile, attr8));
         return;
-    case ART_ITEM:
-        emit((short)(x + 4), y, RENDER_TILE_ATTR_FULL(e->pal, 0, 0, 0, ROOMROM_ITEM_TILE_BASE + e->arg));
-        return;
-    case ART_ITEM_MIRROR:
-        a = RENDER_TILE_ATTR_FULL(e->pal, 0, 0, 0, ROOMROM_ITEM_TILE_BASE + e->arg);
-        emit(x, y, a); emit((short)(x + 8), y, (unsigned short)(a | 0x0800u));
-        return;
     case ART_DSPR:
-    case ART_TINT:
-        a = RENDER_TILE_ATTR_FULL(e->pal, 0, 0, 0,
-            (e->art == ART_DSPR ? ROOMROM_SUBSCREEN_SPRITE_TILE_BASE : GS_TINT_TILE_BASE) + e->arg);
-        emit((short)(x + 4), y, a);
+        emit((short)(x + 4), y, RENDER_TILE_ATTR_FULL(e->pal, 0, 0, 0,
+             ROOMROM_SUBSCREEN_SPRITE_TILE_BASE + e->arg));
+        return;
+    case ART_GIA:
+        emit((short)(x + 4), y, enemy_render_item_sat(gia_nes_tile(e->arg), k_gia_subpal[e->arg]));
+        return;
         return;
     default:   /* mirrored compass: right half 7 px over (inventory_render.c draw_uw_item) */
-        a = RENDER_TILE_ATTR_FULL(e->pal, 0, 0, 0,
-            (e->art == ART_DSPR_MIRROR ? ROOMROM_SUBSCREEN_SPRITE_TILE_BASE : GS_TINT_TILE_BASE) + e->arg);
         emit(x, y, a); emit((short)(x + 7), y, (unsigned short)(a | 0x0800u));
         return;
     }

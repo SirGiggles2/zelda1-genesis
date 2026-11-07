@@ -25,7 +25,7 @@
 #include "../../src/game/world/scene_load.h"  /* Phase 12.2 promoted */
 #include "../../src/game/world/palette_tick_runtime.h"  /* Phase 12.2 promoted */
 #include "cave_dispatch.h"  /* debate 006 D2: native cave gamemode entry */
-#include "../../src/game/gauntlet/gauntlet_runtime.h"  /* gg_cave_person_blocks (T-436) */
+#include "../../src/game/gauntlet/gauntlet_runtime.h"  /* gg_cave_bodies_block (T-436) */
 #include "../../src/game/cave/cave_entrance.h"  /* Tier 0 cave-entrance detect */
 #include "../../src/game/combat/terrain_query.h"
 #include "../../src/game/combat/collision_dispatch.h"  /* Tier 0 tile-under-Link lookup */
@@ -5197,8 +5197,11 @@ static void player_move_nes_core(u16 joy)
                     unsigned char t1 = F_CAVE_ROOM_TYPE;
                     F_ram_000F = link_nes_bit_of(moving_dir);
                     progress_check_tile_objects_blocking();
-                    if (t1 == 0x36u || (t1 >= 0x4Bu && t1 < 0x53u) || gg_cave_person_blocks(t1))
+                    if (t1 == 0x36u || (t1 >= 0x4Bu && t1 < 0x53u))
                         uw_person_check_person_blocking();
+                    /* T-436 Gauntlet shop / gambling: walk anywhere, the
+                     * old man and the fires are solid. */
+                    gg_cave_bodies_block();
                     /* Caves (modes $B/$C): CheckSubroom always runs
                      * CheckPersonBlocking (Z_05.asm:3113), so Link stops
                      * below the cave person's row. */

@@ -67,6 +67,12 @@ unsigned char uw_map_room_visited(unsigned char room)
     return (unsigned char)((uw_room_flags(room) & 0x20u) != 0u);
 }
 
+/* Room item taken (room flag $10, GetRoomFlagUWItemState's bit). */
+unsigned char uw_map_room_item_taken(unsigned char room)
+{
+    return (unsigned char)((uw_room_flags(room) & 0x10u) != 0u);
+}
+
 /* NES CalcOpenDoorwayMask (Z_05.asm:7726) for one room: up $08, down $04,
  * left $02, right $01 set when that doorway is open. */
 unsigned char uw_map_room_doors(unsigned char room)

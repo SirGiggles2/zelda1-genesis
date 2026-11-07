@@ -305,6 +305,7 @@ ROOMROM_C_SOURCES = [
     ("src/game/items/combo_recipes.c", "items_combo_recipes.o"),  # T-260 recipe gate/charge
     ("src/game/items/combo_effects.c", "items_combo_effects.o"),
     ("src/game/items/combo_art.c", "items_combo_art.o"),
+    ("src/game/items/gg_item_art.c", "items_gg_item_art.o"),  # T-447 Gauntlet item art
     ("src/game/items/combo_burst.c", "items_combo_burst.o"),  # T-260 arrow-burst bomb pool
     ("src/game/items/combo_party.c", "items_combo_party.o"),  # T-260 1-4P combo input glue
     ("src/game/items/arrow_diag_chr.c", "items_arrow_diag_chr.o"),  # T-260 user diagonal arrow art

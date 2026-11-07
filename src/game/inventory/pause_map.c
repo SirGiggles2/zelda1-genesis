@@ -32,7 +32,9 @@
  * doorway where NES CalcOpenDoorwayMask says the doorway is open (visited
  * rooms only, as the NES submenu map). Unvisited rooms get the Map outline
  * with the Map or Golden Map. Colours: the theme level's dark/bright edge
- * pair. With the Compass or Golden Compass the shop room carries a rupee.
+ * pair. With the Compass or Golden Compass every shop carries a gold rupee,
+ * every gambling room a purple one and every room with a big item left (in
+ * it or its item cellar) a green square (T-443).
  */
 #include "pause_map.h"
 #include "inventory_pause_internal.h"
@@ -47,6 +49,7 @@
 #include "../dungeon/uw_map_builder.h"
 #include "../world/trap_dispatch.h"
 #include "../gauntlet/gauntlet_runtime.h"
+#include "../world/bg_palette.h"   /* T-443 mark colours */
 #include "pause_map_data.inc"
 #include "pause_map_dungeon.inc"
 
@@ -197,6 +200,14 @@ static unsigned char outline_piece(unsigned char x, unsigned char y, unsigned ch
 #define GG_CLOSE_TILES 4u
 #define GG_FAR_TILES   24u
 #define GG_RUPEE_SLOT  163u                  /* 8x16 sprite: arch 163/164 */
+/* T-443 compass marks: purple gambling rupee, green big-item square. */
+#define GG_PURPLE_SLOT 165u                  /* arch 165/166 */
+#define GG_ITEM_SLOT   167u                  /* arch 167/168 */
+_Static_assert(GG_ITEM_SLOT + 2u <= HEAD_SLOT, "Gauntlet mark sprites below the head");
+_Static_assert(CLOSE_FIRST + GG_CLOSE_TILES + 8u <= PICK_BADGE_SLOT, "Gauntlet close tiles below the marks");
+/* Same NES colours as the HUD marks (hud_runtime.c). */
+#define GG_GREEN_NES   0x2Au
+#define GG_PURPLE_NES  0x13u
 #define GG_GOLD        10u                   /* line 3: $0EE (LINE_CRAM[1]) */
 #define GG_WHITE       14u                   /* line 3: $EEE (LINE_CRAM[5]) */
 
@@ -206,6 +217,14 @@ static const unsigned char k_gg_rupee[16][8] = {
     {1,10,14,10,10,10,10,1}, {1,10,14,10,10,10,10,1}, {1,10,14,10,10,10,10,1}, {1,10,14,10,10,10,10,1},
     {1,10,14,10,10,10,10,1}, {1,10,14,10,10,10,10,1}, {1,10,10,10,10,10,10,1}, {1,10,10,10,10,10,10,1},
     {0,1,10,10,10,10,1,0}, {0,1,10,10,10,10,1,0}, {0,0,1,10,10,1,0,0}, {0,0,0,1,1,0,0,0}};
+
+/* Big-item mark, 8x16: square with a black edge and a white glint; colour
+ * 2 = the green entry (gg_free_entry(0)). */
+static const unsigned char k_gg_item[16][8] = {
+    {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0},
+    {0,1,1,1,1,1,1,0}, {1,14,2,2,2,2,2,1}, {1,2,2,2,2,2,2,1}, {1,2,2,2,2,2,2,1},
+    {1,2,2,2,2,2,2,1}, {1,2,2,2,2,2,2,1}, {1,2,2,2,2,2,2,1}, {0,1,1,1,1,1,1,0},
+    {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}};
 
 /* Doorway bit (up $08 down $04 left $02 right $01) crossing far tile ty*4+tx. */
 static const unsigned char k_gg_far_door[12] = {0u,8u,8u,0u, 2u,0u,0u,1u, 0u,4u,4u,0u};
@@ -302,13 +321,44 @@ static void gg_open(void)
     if (!any) { MS->bbox[0] = 0u; MS->bbox[1] = 0u; }
 }
 
-static void gg_rupee_upload(void)
+/* Line-3 entries the Gauntlet map leaves unused: the theme's room colours
+ * 2..8 other than the floor and wall (its tiles are generated from those two,
+ * black 1, outline 15; the rupee uses 10 and 14). k 0 = green, 1 = purple. */
+static unsigned char gg_free_entry(unsigned char k)
+{
+    unsigned char e;
+    for (e = 2u; e <= 8u; ++e)
+        if (e != MS->gg_floor && e != MS->gg_wall && k-- == 0u) return e;
+    return 2u;   /* unreachable: five entries are always free */
+}
+
+static void gg_cram_upload(void)
+{
+    unsigned short c[16], i;
+    for (i = 0u; i < 16u; ++i) c[i] = pause_dg_cram[MS->set][i];
+    c[gg_free_entry(0u)] = roomrom_bg_palette_nes_to_cram(GG_GREEN_NES);
+    c[gg_free_entry(1u)] = roomrom_bg_palette_nes_to_cram(GG_PURPLE_NES);
+    render_cram_subrange_upload(48u, c, 16u);
+}
+
+/* 8x16 sprite art from a colour table; colour `from` drawn as `to`. */
+static void gg_mark_upload(unsigned short slot, const unsigned char (*art)[8], unsigned char from, unsigned char to)
 {
     unsigned char t[64], y, x;
     for (y = 0u; y < 16u; ++y)
-        for (x = 0u; x < 8u; x = (unsigned char)(x + 2u))
-            t[y * 4u + x / 2u] = (unsigned char)((k_gg_rupee[y][x] << 4) | k_gg_rupee[y][x + 1u]);
-    render_chr_upload((unsigned short)(arch_tile(GG_RUPEE_SLOT) * 32u), t, 64u);
+        for (x = 0u; x < 8u; x = (unsigned char)(x + 2u)) {
+            const unsigned char a = art[y][x] == from ? to : art[y][x];
+            const unsigned char b = art[y][x + 1u] == from ? to : art[y][x + 1u];
+            t[y * 4u + x / 2u] = (unsigned char)((a << 4) | b);
+        }
+    render_chr_upload((unsigned short)(arch_tile(slot) * 32u), t, 64u);
+}
+
+static void gg_rupee_upload(void)
+{
+    gg_mark_upload(GG_RUPEE_SLOT, k_gg_rupee, GG_GOLD, GG_GOLD);
+    gg_mark_upload(GG_PURPLE_SLOT, k_gg_rupee, GG_GOLD, gg_free_entry(1u));
+    gg_mark_upload(GG_ITEM_SLOT, k_gg_item, 2u, gg_free_entry(0u));
 }
 
 /* ---- tiles ----------------------------------------------------------- */
@@ -783,11 +833,19 @@ static void publish(void)
         view_xy(uw_map_triforce_room(F_ram_0010_R), 128, 88, &x, &y))
         slot = add_sprite(slot, (short)(x - 2), (short)(y - 2), RENDER_SPRITE_SIZE(1, 2),
                           RENDER_TILE_ATTR_FULL(RENDER_PAL1, 1, 0, 0, ROOMROM_SUBSCREEN_SPRITE_TILE_BASE + 8u));
-    /* Gauntlet: Compass / Golden Compass shows the shop room's rupee
-     * (gg_shop_room 255 = no shop: view_xy refuses it). */
-    if (MS->gg && MS->has_compass && view_xy(gg_shop_room(), 128, 88, &x, &y))
-        slot = add_sprite(slot, (short)(x - 4), (short)(y - 8), RENDER_SPRITE_SIZE(1, 2),
-                          RENDER_TILE_ATTR_FULL(MAP_PAL, 1, 0, 0, arch_tile(GG_RUPEE_SLOT)));
+    /* Gauntlet: Compass / Golden Compass marks every shop (gold rupee),
+     * gambling room (purple rupee) and room with a big item left in it or
+     * in its item cellar (green square), visited or not (T-443). */
+    if (MS->gg && MS->has_compass) {
+        static const unsigned short k_mark_slot[4] = { 0u, GG_RUPEE_SLOT, GG_ITEM_SLOT, GG_PURPLE_SLOT };
+        const unsigned char *const m = gg_marks((unsigned char *)0);
+        unsigned char c;
+        for (c = 0u; m && c < 64u; ++c)
+            if (m[c] && m[c] < 4u &&
+                view_xy((unsigned char)(((c >> 3) << 4) | (c & 7u)), 128, 88, &x, &y))
+                slot = add_sprite(slot, (short)(x - 4), (short)(y - 8), RENDER_SPRITE_SIZE(1, 2),
+                                  RENDER_TILE_ATTR_FULL(MAP_PAL, 1, 0, 0, arch_tile(k_mark_slot[m[c]])));
+    }
     /* Staircase pairs: the same letter on both stairs (pause font, PAL0). */
     if (MS->uw && !MS->gg) {
         unsigned char i;
@@ -968,7 +1026,8 @@ unsigned char pause_map_tick(unsigned char joy, unsigned char pressed)
     case PH_SHOW:
         if (MS->pick) { MS->phase = PH_FADE_IN; publish(); return 0u; }
         render_cram_subrange_upload(0u, MS->cram, 48u);
-        render_cram_subrange_upload(48u, MS->uw ? pause_dg_cram[MS->set] : pause_map_cram, 16u);
+        if (MS->gg) gg_cram_upload();
+        else render_cram_subrange_upload(48u, MS->uw ? pause_dg_cram[MS->set] : pause_map_cram, 16u);
         MS->phase = PH_LIVE;
         publish();
         return 0u;

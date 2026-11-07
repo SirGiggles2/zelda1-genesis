@@ -32,7 +32,7 @@
 #include "../../state/player_state.h"
 #include "../../state/inventory.h"
 #include "../../state/room_state.h"
-#include "../gauntlet/gauntlet_runtime.h"   /* gg_shop_ware_taken (T-436) */
+#include "../gauntlet/gauntlet_runtime.h"   /* Gauntlet shop (T-436) */
 
 #define INV(a) RAM(a) /* native_ram bulk:dyn_addr */
 
@@ -79,6 +79,27 @@ static const unsigned char k_stakes[3] = { 10u, 50u, 100u };
 #define TILE_REDUX_X     0x62u
 
 /* ---- kinds -------------------------------------------------------- */
+
+/* T-436: the Gauntlet shop runs this stay-open owner in both profiles. */
+static unsigned char rs_on(void)
+{
+    return (unsigned char)(game_profile_is_remix() || gg_shop_here());
+}
+
+/* T-436 Gauntlet shop: the shelf always shows three wares. */
+static void rs_gg_refill(void)
+{
+    unsigned char w[3], p[3], i;
+    for (i = 0u; i < CAVE_WARES_PER_ROOM; ++i) {
+        w[i] = (unsigned char)(CAVE_WARE_ITEM(i) & 0x3Fu);
+        p[i] = CAVE_PRICE(i);
+    }
+    if (!gg_shop_refill(w, p)) return;
+    for (i = 0u; i < CAVE_WARES_PER_ROOM; ++i) {
+        CAVE_WARE_ITEM(i) = (unsigned char)((CAVE_WARE_ITEM(i) & 0xC0u) | w[i]);
+        CAVE_PRICE(i) = p[i];
+    }
+}
 
 static unsigned char rs_is_money_game(void)
 {
@@ -132,6 +153,9 @@ static unsigned char rs_is_arrow(unsigned char item)
 /* Buying would change nothing. Mirrors TakeItem's class handling. */
 static unsigned char rs_useless(unsigned char item)
 {
+    /* T-447: Gauntlet item ids ($25..) are past the 36-entry NES tables;
+     * the Gauntlet shop refill already keeps only useful ones. */
+    if (item >= 36u) return 0u;
     const unsigned char slot = ItemIdToSlot[item];
     const unsigned char desc = ItemIdToDescriptor[item];
     const unsigned char cls = (unsigned char)(desc & 0xF0u);
@@ -160,6 +184,7 @@ static unsigned char rs_useless(unsigned char item)
 /* Hide what can never be bought again this visit; refillables stay. */
 static unsigned char rs_hideable(unsigned char item)
 {
+    if (item >= 36u) return 0u;   /* T-447: Gauntlet item ids */
     const unsigned char cls = (unsigned char)(ItemIdToDescriptor[item] & 0xF0u);
     return (unsigned char)(cls != 0x10u && !rs_is_arrow(item) && rs_useless(item));
 }
@@ -229,7 +254,8 @@ static void rs_fill_row(void)
 {
     unsigned char i;
     cave_copy_price_list_template();
-    F_M8_DYN_TILE_BUF_0305_R2 = TILE_REDUX_X;
+    /* The "X" before the prices: Redux glyph, or NES tile $21 (Original). */
+    F_M8_DYN_TILE_BUF_0305_R2 = game_profile_is_remix() ? TILE_REDUX_X : 0x21u;
     for (i = 0u; i < CAVE_WARES_PER_ROOM; ++i) {
         if (rs_is_money_game()) {
             const unsigned char stake = rs_stake();
@@ -297,8 +323,9 @@ static unsigned char rs_reset_touched(void)
 void cave_remix_shop_init(void)
 {
     s_rs = 0u;
-    if (!game_profile_is_remix()) return;
-    if (rs_is_priced_shop()) (void)rs_hide_pass();
+    if (!rs_on()) return;
+    if (gg_shop_here()) rs_gg_refill();
+    else if (rs_is_priced_shop()) (void)rs_hide_pass();
 }
 
 unsigned char cave_remix_shop_transfer_prices(void)
@@ -367,9 +394,15 @@ static void rs_shop_touch(unsigned char i, unsigned char item, unsigned char tak
     /* Redux arrows.asm:ShopArrow, as in the NES-path purchase. */
     if (rs_is_arrow(item)) item_add_arrow_ammunition(30u);
     rs_latch(i);
-    /* T-436 Gauntlet shop: a big ware is one per floor (heart containers
-     * would otherwise stay on the shelf). */
-    if (gg_shop_ware_taken(i)) { CAVE_WARE_ITEM(i) = 0xFFu; CAVE_PRICE(i) = 0u; }
+    if (gg_shop_here()) {
+        /* T-436: the old man stays; the bought slot is restocked at once
+         * (the latch keeps a standing buyer from buying the new ware). */
+        gg_shop_bought(item);
+        CAVE_WARE_ITEM(i) = (unsigned char)(CAVE_WARE_ITEM(i) | 0x3Fu);
+        rs_gg_refill();
+        s_rs = (unsigned char)(s_rs | RS_ROW_DIRTY);
+        return;
+    }
     (void)rs_hide_pass();
     if (rs_wares_left() == 0u) {
         /* Sold out: the NES close-up (blank row, delay, hide person). */
@@ -385,7 +418,7 @@ unsigned char cave_remix_shop_talk(void)
 {
     signed int i;
     const unsigned char money = rs_is_money_game();
-    if (!game_profile_is_remix()) return 0u;
+    if (!rs_on() || (money && !game_profile_is_remix())) return 0u;
     if (!money && !rs_is_priced_shop()) return 0u;
     rs_flush_row();
     /* The ware just bought/paid stays inert until vacated, so standing

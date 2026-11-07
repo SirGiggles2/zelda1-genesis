@@ -1148,6 +1148,32 @@ void roomrom_uw_room_render_write_tile_nt(unsigned char col, unsigned char row,
 /* A 2x2 square of PlayAreaTiles changed (NES ChangeTileObjTiles: push
  * block, block stairs): Link's collision tables follow the tiles now
  * there, as the room render derives them. col/row: top-left tile. */
+/* T-443 Gauntlet magnifying glass: redraw the 2x2 play-area square whose
+ * top-left tile is (col,row) with palette line `line` (0..3), or with its own
+ * words (line > 3). Only while it still shows the push block's tile $B0 and
+ * the room is drawn (not the dark fill). Placement as write_tile_raw. */
+void roomrom_uw_room_render_tint_block(unsigned char col, unsigned char row, unsigned char line)
+{
+    unsigned char dc, dr, saved;
+    if (col >= 31u || row >= 21u || s_cur_attr == (const unsigned char *)0) return;
+    if (F_NES_PLAY_AREA_BASE_6530_X((unsigned short)col * NES_TILE_COL_STRIDE, row) != 0xB0u) return;
+    if (!s_uw_tables_built) uw_tables_build();
+    saved = s_target_plane;
+    s_target_plane = s_live_plane;
+    for (dc = 0u; dc < 2u; ++dc)
+        for (dr = 0u; dr < 2u; ++dr) {
+            const unsigned char c = (unsigned char)(col + dc), r = (unsigned char)(row + dr);
+            const unsigned char raw = F_NES_PLAY_AREA_BASE_6530_X((unsigned short)c * NES_TILE_COL_STRIDE, r);
+            const unsigned char pal = roomrom_uw_room_render_palette_at(c, (unsigned char)(r + 8u));
+            unsigned short word = (unsigned short)(s_uw_word[pal & 0x03u][raw] | edge_priority(c));
+            if (line <= 3u) word = (unsigned short)((word & 0x9FFFu) | ((unsigned short)line << 13));
+            plane_write((unsigned char)((s_live_dst_col[(c >> 1) & 0x0Fu] << 1) | (c & 1u)),
+                        wrapped_plane_row((unsigned short)(s_live_row_base + r + ROOMROM_ROOM_FIRST_ROW)),
+                        word);
+        }
+    s_target_plane = saved;
+}
+
 void roomrom_uw_room_render_refresh_square(unsigned char col, unsigned char row)
 {
     unsigned char dc, dr;

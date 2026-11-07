@@ -35,6 +35,7 @@
 #include "../options/options_consumer.h"  /* options_consumer_get_no_reduced_flashing */
 #include "../enemies/enemy_render.h"      /* Phase A: enemy_render_publish_pair_left */
 #include "render/green_rupee.h"          /* T-317 green world rupee tile */
+#include "../items/gg_item_art.h"        /* T-447 Gauntlet item art */
 
 /* --------------------------------------------------------------- */
 /* Zero-page scratch slot semantic aliases for the draw pipeline.   */
@@ -593,6 +594,9 @@ void draw_object_not_mirrored_over_link(unsigned char frame, unsigned int slot)
  * tiles from item-frame tables, then dispatches narrow/wide/slim. */
 /* T-317: set only around the Remix red-rupee draw below. */
 static unsigned char s_draw_red_rupee;
+/* T-447: Gauntlet item art tile (gg_item_art.h) for the current item
+ * draw, 0 = the NES frame tile. Always drawn narrow. */
+static unsigned char s_draw_gia_tile;
 
 static void anim_write_specific_item_sprites(unsigned int slot,
                                              unsigned int item_slot)
@@ -616,6 +620,7 @@ static void anim_write_specific_item_sprites(unsigned int slot,
     }
     /* Red 20-rupee: its own remapped red copy (draw_item_by_slot $20). */
     if (s_draw_red_rupee) left_tile = RED_RUPEE_NES_TILE;
+    if (s_draw_gia_tile) left_tile = s_draw_gia_tile;
     DRAW_LEFT_TILE = left_tile;
     DRAW_RIGHT_TILE = (uint8_t)(left_tile + 2u);
 
@@ -625,7 +630,8 @@ static void anim_write_specific_item_sprites(unsigned int slot,
      * sending all in-range tiles (e.g. arrow tile $28) to slim/wide
      * dispatch which mirrored them into 2 sprites = user-visible
      * "doubled" arrow with wrong dir. */
-    if (left_tile == 0xF3u || (left_tile >= 0x20u && left_tile < 0x62u)) {
+    if (s_draw_gia_tile || left_tile == 0xF3u ||
+        (left_tile >= 0x20u && left_tile < 0x62u)) {
         /* Narrow: half-width object. If status-bar flag clear,
          * shift X by +4. */
         if ((unsigned char)DRAW_STATUS_BAR_DRAW_FLAG == 0u) {
@@ -756,10 +762,37 @@ static unsigned char item_palette_flashes(unsigned char item_slot)
                            item_slot == 0x1Bu || item_slot == 0x19u);
 }
 
+/* T-447: Gauntlet tiers drawn with their own art: Light Arrow (arrow
+ * slot $02, InvArrow 3) and Purple Tunic (ring slot $0B, InvRing 3).
+ * Returns the art's item-context tile and sets *attrs, 0 = NES art. */
+static unsigned char gia_tier_tile(unsigned char item_slot, unsigned char value,
+                                   unsigned char *attrs)
+{
+    unsigned char i;
+    if (item_slot == 0x02u && value == 3u) i = GIA_LIGHT_ARROW;
+    else if (item_slot == 0x0Bu && value == 3u) i = GIA_PURPLE;
+    else return 0u;
+    *attrs = k_gia_subpal[i];
+    return gia_nes_tile(i);
+}
+
+/* Draw Gauntlet item art through the NES static item writer (narrow, item
+ * slot $01's frame layout; the tile is overridden). */
+static void draw_gia_item(unsigned char tile, unsigned char attrs, unsigned int draw_slot)
+{
+    s_draw_gia_tile = tile;
+    anim_write_static_item_sprites_with_attributes(attrs, draw_slot, 0x01u);
+    s_draw_gia_tile = 0u;
+}
+
 unsigned char draw_item_icon(unsigned char item_slot, unsigned char item_value,
                              unsigned char *attr_out)
 {
     unsigned char slot = item_slot;
+    {
+        const unsigned char t = gia_tier_tile(item_slot, item_value, attr_out);
+        if (t) return t;
+    }
     unsigned char attrs = k_item_slot_to_palette_offsets_or_values[item_slot & 0x1Fu];
     if (item_palette_flashes(item_slot)) {
         attrs = options_consumer_get_no_reduced_flashing()
@@ -828,6 +861,13 @@ void draw_item_by_slot(unsigned int item_slot, unsigned int slot)
          item_slot == 0x0Bu);
 
     if (add_item_and_table) {
+        unsigned char gia_attrs;
+        const unsigned char gia = gia_tier_tile((unsigned char)item_slot,
+                                                (unsigned char)DRAW_LEFT_ATTR, &gia_attrs);
+        if (gia) {
+            draw_gia_item(gia, gia_attrs, draw_slot);
+            return;
+        }
         attrs = (unsigned char)(attrs + (unsigned char)DRAW_LEFT_ATTR);
         /* Special case: item_slot=0 + attrs=2 => ItemFrameOffsets
          * lookup uses item_slot=32 (red sword frame). */
@@ -915,6 +955,16 @@ void draw_animate_item_object(unsigned char item_id, unsigned int slot)
         }
     }
     sprite_anim_fetch_obj_pos(slot);
+
+    /* T-447: Gauntlet item ids $25.. (room items, shop wares) draw their
+     * own art (gg_item_art.h). */
+    {
+        const unsigned char g = gia_of_item(item_id);
+        if (g != 0xFFu) {
+            draw_gia_item(gia_nes_tile(g), k_gia_subpal[g], 0x0Fu);
+            return;
+        }
+    }
 
     /* Map item id -> descriptor; $30 sentinel => value $FF. */
     const unsigned char idx = (unsigned char)(item_id & 0x3Fu);
