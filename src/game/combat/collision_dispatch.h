@@ -110,6 +110,9 @@ void collision_check_monster_sword_shot_or_magic_shot_collision(
 void collision_check_monster_bomb_or_fire_collision(
     unsigned int monster_slot, unsigned int weapon_slot);
 
+/* Gauntlet Din's Fire ring vs one monster (no-op unless the ring is live). */
+void collision_check_monster_din_fire(unsigned int monster_slot);
+
 /* T-418: Bubbles normally run only body contact. Check the upgraded wand
  * through the same exact beam/rod hitboxes; return 1 on a lethal contact. */
 unsigned char collision_check_upgraded_wand_bubble(unsigned int monster_slot,

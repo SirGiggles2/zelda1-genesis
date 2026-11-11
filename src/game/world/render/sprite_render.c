@@ -41,6 +41,7 @@
 #include "green_rupee.h"
 #include "../../items/arrow_diag_chr.h"    /* T-260 diagonal arrow */
 #include "../../items/combo_art.h"
+#include "../../gauntlet/gauntlet_spells.h" /* spell effects */
 #include "../../items/gg_item_art.h"   /* T-447 */
 #include "../../../state/game_profile.h"
 #include "platform_abi.h"                   /* nes_ram: CurLevel, RoomId */
@@ -635,6 +636,7 @@ unsigned short roomrom_sprites_append_ground_shadows(unsigned short first)
     /* Death owns a private spark/hidden-body sequence after HideAllSprites;
      * it does not run another world sweep when that body disappears. */
     if (!game_profile_is_remix() || F_ram_0012 == 0x11u) return first;
+    first = gg_spell_append_sprites(first, ROOMROM_SPRITE_SLOT_LAST_H32);
     if (count > 4u) count = 4u;
     for (p = 0u; p < count; ++p) {
         short ground_y = PLAYER(p).y;

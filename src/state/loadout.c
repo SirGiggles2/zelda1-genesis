@@ -10,7 +10,7 @@ unsigned char loadout_c_slot(void)
 
 void loadout_set_c_slot(unsigned char slot)
 {
-    s_c_slot = (slot < 9u || slot == 0x0Fu) ? slot : LOADOUT_SLOT_NONE;
+    s_c_slot = (slot < 9u || slot == 0x0Fu || loadout_is_spell(slot)) ? slot : LOADOUT_SLOT_NONE;
 }
 
 unsigned char loadout_same_cell(unsigned char a, unsigned char b)
@@ -29,8 +29,8 @@ static unsigned char s_party_c[4] = {255u, 255u, 255u, 255u};
 
 static unsigned char party_valid(unsigned char b, unsigned char c)
 {
-    if (b == 3u || (b > 8u && b != 15u)) return 0u;
-    if (c == 3u || (c > 8u && c != 15u && c != LOADOUT_SLOT_NONE)) return 0u;
+    if (b == 3u || (b > 8u && b != 15u && !loadout_is_spell(b))) return 0u;
+    if (c == 3u || (c > 8u && c != 15u && c != LOADOUT_SLOT_NONE && !loadout_is_spell(c))) return 0u;
     return !loadout_same_cell(b, c);
 }
 
@@ -72,14 +72,16 @@ unsigned char loadout_ring_visible(const LoadoutRing *r)
 }
 static unsigned char ring_owned(unsigned short mask,unsigned char slot)
 {
-    return (unsigned char)(slot<16u && (mask & (1u<<slot))!=0u);
+    const unsigned char cell=loadout_ring_cell(slot);
+    return (unsigned char)(cell<16u && (mask & (1u<<cell))!=0u);
 }
 static unsigned char ring_next(unsigned short mask,unsigned char start,unsigned char step)
 {
     unsigned char i;
+    start=loadout_ring_cell(start);
     for(i=0u;i<16u;++i) {
         start=(unsigned char)((start+step)&15u);
-        if(ring_owned(mask,start))return start;
+        if(mask & (1u<<start))return loadout_ring_slot(start);
     }
     return LOADOUT_SLOT_NONE;
 }
@@ -89,7 +91,7 @@ unsigned char loadout_ring_step(LoadoutRing *r,unsigned char held,unsigned char 
     unsigned char selected,other,slot;
     if(!r || !b || !c)return 0u;
     if(!enabled){loadout_ring_reset(r);return 0u;}
-    owned &= 0x81F7u; /* Owned item cells0..8 except3; letter alias15. */
+    owned &= LOADOUT_RING_OWNED_MASK;
     if(r->phase==LOADOUT_RING_IDLE) {
         selected=(pressed & LOADOUT_RING_B)?LOADOUT_RING_B:
                  (pressed & LOADOUT_RING_C)?LOADOUT_RING_C:0u;

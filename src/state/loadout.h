@@ -2,6 +2,21 @@
 #define LOADOUT_H
 
 #define LOADOUT_SLOT_NONE 0xFFu
+/* MD Remix Gauntlet spells (gauntlet_spells.c) equip on B/C. Ids lie above
+ * every NES item slot ($00..$1F), so no NES table is indexed by them. */
+#define LOADOUT_SLOT_DIN    0x30u
+#define LOADOUT_SLOT_NAYRU  0x31u
+#define LOADOUT_SLOT_FARORE 0x32u
+static inline unsigned char loadout_is_spell(unsigned char s)
+{ return (unsigned char)(s >= LOADOUT_SLOT_DIN && s <= LOADOUT_SLOT_FARORE); }
+/* Ring masks use compact cells: NES slots retain their bits; spells use
+ * free bits 9..11. Public equipment IDs stay outside NES item tables. */
+#define LOADOUT_RING_OWNED_MASK 0x8FF7u
+#define LOADOUT_RING_MAX_ITEMS 11u
+static inline unsigned char loadout_ring_cell(unsigned char slot)
+{ return loadout_is_spell(slot) ? (unsigned char)(9u + slot - LOADOUT_SLOT_DIN) : slot; }
+static inline unsigned char loadout_ring_slot(unsigned char cell)
+{ return cell >= 9u && cell <= 11u ? (unsigned char)(LOADOUT_SLOT_DIN + cell - 9u) : cell; }
 
 /* Remix B slot is NES SelectedItemSlot ($0656); C has no NES cell. */
 unsigned char loadout_c_slot(void);

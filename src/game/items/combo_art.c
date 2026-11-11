@@ -4,6 +4,7 @@
  * Coverage: PARTIAL (custom visual divergence). Stance: EXTEND.
  * Eight tiles encode each16x32 column; retain the T260 scale helper. */
 #include "combo_art.h"
+#include "../gauntlet/gauntlet_spells.h"
 #include "arrow_diag_chr.h"
 #include "../../abi/render_abi.h"
 #include "../../../engine/src/vram_layout.h"
@@ -178,4 +179,6 @@ void combo_art_upload(const unsigned char *items)
   render_chr_upload((unsigned short)((ROOMROM_COMBO_SCALED_TILE_BASE+i*8u)*32u),packed,256u);
  }
  render_chr_upload((unsigned short)(ROOMROM_COMBO_DIAGONAL_TILE_BASE*32u),arrow_diag_chr,128u);
+ /* Gauntlet spell icons share this bank's mask-restore points. */
+ gg_spell_art_upload();
 }

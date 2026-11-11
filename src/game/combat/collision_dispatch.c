@@ -14,6 +14,7 @@
 #include "../items/item_upgrades.h"
 #include "../items/combo_effects.h"
 #include "../gauntlet/gauntlet_runtime.h"  /* gg_dynamite */
+#include "../gauntlet/gauntlet_spells.h"   /* Din's Fire ring */
 #include "../player/fairy_abilities.h"
 #include "../../state/player_ram.h"
 #include <stdint.h>
@@ -606,4 +607,39 @@ __attribute__((always_inline)) void collision_check_monster_bomb_or_fire_collisi
         return;
     }
     link_collision_begin_shove(monster_slot);
+}
+
+/* Gauntlet Din's Fire (gauntlet_spells.c). NES source: CheckMonsterBombOr
+ * FireCollision shape (fire damage type $20, square thresholds); the ring's
+ * half-size is the threshold around its centre. One hit per foe per cast.
+ * Slot $10's direction is borrowed only so the shared handler and shove push
+ * the foe away from the centre, then restored. */
+void collision_check_monster_din_fire(unsigned int monster_slot)
+{
+    unsigned char cx, cy, r, saved_dir, away;
+    signed short dx, dy;
+    if (!gg_din_ring(&cx, &cy, &r) || gg_din_hit_taken(monster_slot)) return;
+    COMBAT_WEAPON_SLOT = 16u;
+    COMBAT_DAMAGE_TYPE = 32u;
+    COMBAT_DAMAGE_AMOUNT = GG_DIN_DAMAGE;
+    COMBAT_HITBOX_X = cx;
+    COMBAT_HITBOX_Y = cy;
+    COMBAT_THRESHOLD_X = r;
+    COMBAT_THRESHOLD_Y = r;
+    if (!(mausoleum_boss_role(monster_slot) ? boss_weapon_overlap(monster_slot) :
+          collision_do_objects_collide_with_thresholds())) {
+        return;
+    }
+    gg_din_mark_hit(monster_slot);
+    dx = (signed short)((unsigned char)OBJ_X(monster_slot) + 8u) - (signed short)cx;
+    dy = (signed short)((unsigned char)OBJ_Y(monster_slot) + 8u) - (signed short)cy;
+    if ((dx < 0 ? -dx : dx) >= (dy < 0 ? -dy : dy)) away = dx >= 0 ? 1u : 2u;
+    else away = dy >= 0 ? 4u : 8u;
+    saved_dir = (unsigned char)OBJ_DIR(16u);
+    OBJ_DIR(16u) = away;
+    collision_handle_monster_weapon_collision(monster_slot, 16u);
+    if (!((unsigned char)MON_INVINCIBILITY(monster_slot) &
+          (unsigned char)COMBAT_DAMAGE_TYPE))
+        link_collision_begin_shove(monster_slot);
+    OBJ_DIR(16u) = saved_dir;
 }

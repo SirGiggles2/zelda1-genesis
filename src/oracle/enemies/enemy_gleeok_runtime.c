@@ -3,6 +3,7 @@
 #include "combat_state.h"
 #include "room_state.h"
 #include "sprite_state.h"
+#include "gauntlet/gauntlet_boss.h"
 
 void enrt_gleeok_dec_head_timer(void) {
     ENEMY_GLEEOK_HEAD_TIMER--;
@@ -292,7 +293,7 @@ void enrt_gleeok_check_collisions(unsigned int slot) {
         goto next_segment;
 
     /* This neck died. Prepare to make a flying head. */
-    ENEMY_CHARGE_SPEED(slot) = 96;
+    ENEMY_CHARGE_SPEED(slot) = gg_boss_scale_hp((unsigned char)ENEMY_TYPE(1), 96u);
     {
         unsigned int saved_slot = slot;     /* mirrors PHA */
         unsigned int destroy_slot = slot;

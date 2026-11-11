@@ -679,18 +679,20 @@ void roomrom_hud_status_bar_map_cue(void) { s_map_cue = 1u; }
  * >= $24 in the quadrant cache, so the OW map's 0..15 bit sets always miss
  * and re-upload every slot). col0 = map column of grid col 0 (Redux 2,
  * Original 22: the generated macro's columns).
- * Colours are line 0 pixels: gold = entry 6 (NES status-bar sub-palette 1
- * colour 2, $27); green / purple = entries 4 / 8, the colour-0 slots of BG
- * sub-palettes 1 / 2. No BG tile uses those pixels (bg_sparse_chr.h bias:
+ * Colours are line 0 pixels: gold / green / purple = entries 12 / 4 / 8,
+ * the colour-0 slots of BG sub-palettes 3 / 1 / 2 (gold is NES $27; entry 6,
+ * status-bar sub-palette 1 colour 2, is not gold in every profile: Remix
+ * Gauntlet floors load $28 there). No BG tile uses those pixels (bg_sparse_chr.h bias:
  * out = in ? s * 4 + in : 0), so roomrom_hud_refresh_marker keeps them set
  * while a run is in a dungeon. */
+#define HUD_GG_GOLD_NES   0x27u
 #define HUD_GG_GREEN_NES  0x2Au
 #define HUD_GG_PURPLE_NES 0x13u
 /* Drawn mark key (epoch | compass << 7) in the Gauntlet reserve (no .bss
  * left). Bytes 14/15 are free since T-443. */
 #define HUD_GG_MARK_KEY nes_ram[GR_GAUNTLET_OFF + 13u] /* native_ram bulk:image_ptr */
 #define HUD_GG_MARK_WORD(cell) ((unsigned short)(0x8000u | (REDUX_DISCOVERY_TILE_BASE + (cell))))
-static const unsigned char k_gg_mark_pixel[4] = { 0u, 6u, 4u, 8u };  /* GG_MARK_* */
+static const unsigned char k_gg_mark_pixel[4] = { 0u, 12u, 4u, 8u };  /* GG_MARK_* */
 
 static unsigned char gg_mark_key(const unsigned char **m)
 {
@@ -845,11 +847,12 @@ void roomrom_hud_refresh_marker(unsigned char room_id,
             original_marker_y(room_id), 0u);
 
     /* Gauntlet compass marks follow the Compass / Golden Compass, a taken
-     * item and a new floor at once; their two colours stay in line 0. */
+     * item and a new floor at once; their three colours stay in line 0. */
     if (gg_active() && is_underworld) {
         const unsigned char *m;
         render_cram_write_color_if_changed(4u, roomrom_bg_palette_nes_to_cram(HUD_GG_GREEN_NES));
         render_cram_write_color_if_changed(8u, roomrom_bg_palette_nes_to_cram(HUD_GG_PURPLE_NES));
+        render_cram_write_color_if_changed(12u, roomrom_bg_palette_nes_to_cram(HUD_GG_GOLD_NES));
         if (gg_mark_key(&m) != HUD_GG_MARK_KEY) inventory_hud_mark_dirty();
     }
     if (is_underworld && room_has_compass()) {
@@ -1140,6 +1143,7 @@ void roomrom_hud_draw(unsigned char hud_id, unsigned char room_id,
  * indexed by item slot (bow +3, potion +7, letter +$0F, boomerangs +$1D /
  * +$1E); SelectedItemSlot = $656. */
 #define HUD_ITEMS(slot)       F_ram_0657_R3((slot))
+#include "../gauntlet/gauntlet_spells.h"
 #define HUD_SELECTED_SLOT     F_ram_0656_R2
 
 static unsigned char cycle9(unsigned char y, unsigned char dir)
@@ -1208,6 +1212,7 @@ void hud_select_inventory_item(unsigned char direction)
  * Stance: EXTEND for T341 user-requested four-direction menu in both modes. */
 unsigned char hud_inventory_item_selectable(unsigned char slot)
 {
+    if (loadout_is_spell(slot)) return gg_spell_owned(slot);   /* Gauntlet spells */
     if (slot == 0u) return (HUD_ITEMS(0x1Du) | HUD_ITEMS(0x1Eu)) != 0u;
     if (slot == 2u) return HUD_ITEMS(2u) != 0u && HUD_ITEMS(3u) != 0u;
     if (slot == 0x0Fu) return HUD_ITEMS(0x0Fu) != 0u && HUD_ITEMS(7u) == 0u;
@@ -1229,13 +1234,20 @@ static unsigned char inventory_cell_slot(unsigned char cell)
  * Drained C: hud_inventory_item_selectable and inventory_cell_slot above.
  * Coverage: PARTIAL (Genesis two-slot live cycling has no NES equivalent).
  * Stance: EXTEND the existing ownership and letter/potion cell rules. */
+/* The eight NES cells, then the Gauntlet spells (never owned elsewhere). */
+#define LOADOUT_CYCLE_CELLS 11u
+static unsigned char loadout_cycle_slot(unsigned char cell)
+{
+    return cell < 8u ? inventory_cell_slot(cell) : (unsigned char)(LOADOUT_SLOT_DIN + cell - 8u);
+}
+
 static unsigned char next_loadout_item(unsigned char current, unsigned char other)
 {
-    unsigned char cell, start = 7u, step;
-    for (cell = 0u; cell < 8u; ++cell)
-        if (loadout_same_cell(inventory_cell_slot(cell), current)) { start = cell; break; }
-    for (step = 1u; step <= 8u; ++step) {
-        unsigned char candidate = inventory_cell_slot((unsigned char)((start + step) & 7u));
+    unsigned char cell, start = LOADOUT_CYCLE_CELLS - 1u, step;
+    for (cell = 0u; cell < LOADOUT_CYCLE_CELLS; ++cell)
+        if (loadout_same_cell(loadout_cycle_slot(cell), current)) { start = cell; break; }
+    for (step = 1u; step <= LOADOUT_CYCLE_CELLS; ++step) {
+        unsigned char candidate = loadout_cycle_slot((unsigned char)((start + step) % LOADOUT_CYCLE_CELLS));
         if (hud_inventory_item_selectable(candidate) && !loadout_same_cell(candidate, other))
             return candidate;
     }
@@ -1322,6 +1334,12 @@ void hud_move_inventory_item(unsigned char direction)
 unsigned char hud_status_bar_b_item(unsigned char *slot_out)
 {
     unsigned char x = HUD_SELECTED_SLOT;
+    if (loadout_is_spell(x)) {
+        /* Gauntlet spell on B: drawn by its own icon; lost -> reselect. */
+        if (gg_spell_owned(x)) { *slot_out = x; return 1u; }
+        find_and_select_occupied_item_slot(2u, 0u);
+        return 0u;
+    }
     if (x == 0u) {
         /* DrawStatusBarBoomerang. */
         if (HUD_ITEMS(0x1Eu) != 0u) { *slot_out = 0x1Eu; return 1u; }

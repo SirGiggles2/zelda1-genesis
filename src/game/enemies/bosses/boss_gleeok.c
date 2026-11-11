@@ -33,6 +33,7 @@
 #include "world/draw_dispatch.h"      /* k_sprite_offsets */
 #include "world/sprite_dispatch.h"    /* sprite_cycle_cur_sprite_index */
 #include "enemy_render.h"             /* enemy_render_note_boss_oam */
+#include "gauntlet/gauntlet_boss.h"
 
 /* External drained primitives the bridge composes. */
 extern void enrt_gleeok_store_ref_seg_distance(unsigned int signed_ref_dist);
@@ -628,7 +629,7 @@ void boss_gleeok_init(unsigned int slot)
             }
 
             /* HP $A0 in ObjHP+1 ($0486+x). */
-            F_ram_0486_X(u) = 0xA0u;
+            F_ram_0486_X(u) = gg_boss_scale_hp((unsigned char)ENEMY_TYPE(1), 0xA0u);
 
             /* Reset metastate ($0405+1+x) and uninit-flag ($0492+2+x).
              * NES has the +2 quirk noted as UNKNOWN at line 7687. */

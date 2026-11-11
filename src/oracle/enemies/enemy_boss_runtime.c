@@ -8,6 +8,7 @@
 #include "enemy_dodongo_runtime.h"
 #include "enemy_manhandla_runtime.h"
 #include "enemy_lamnola_runtime.h"
+#include "gauntlet/gauntlet_boss.h"
 
 static const unsigned char enrt_secret_quest_numbers[] = { 0x00, 0x00, 0x01 };
 static const unsigned char enrt_vire_jump_offsets[] = {
@@ -683,6 +684,11 @@ static void enrt_digdogger_make_children(unsigned int slot) {
         child_slot = (unsigned char)(child_slot + 1u);
         enrt_init_digdogger1((unsigned int)child_slot);
         ENEMY_TYPE((unsigned int)child_slot) = 0x18u;
+        /* These direct recorder children bypass InitObject. Seed the
+         * canonical type18 HP here once; ordinary/Original behavior stays
+         * with the existing owner. T448 EXTEND, no NES tuning counterpart. */
+        if (gg_boss_tier() != 0u)
+            MON_HP((unsigned int)child_slot) = gg_boss_scale_hp(0x18u, 0x80u);
         ENEMY_DIGDOGGER_TARGET_SPEED_WHOLE((unsigned int)child_slot) =
             (unsigned char)(ENEMY_DIGDOGGER_TARGET_SPEED_WHOLE((unsigned int)child_slot) + 1u);
         ENEMY_DIGDOGGER_IS_CHILD((unsigned int)child_slot) = 1u;

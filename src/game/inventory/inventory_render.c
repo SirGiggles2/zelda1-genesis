@@ -43,6 +43,7 @@
 #include "../options/options_consumer.h"
 #include "inventory_pause_internal.h"
 #include "../gauntlet/gauntlet_runtime.h"   /* T-435 seed on the pause sheet */
+#include "../gauntlet/gauntlet_spells.h"
 #include "gauntlet_sheet.h"                  /* T-438 Gauntlet pause sheet */
 #define INV_SEED_COL 16u
 /* UW dungeon-map glyphs and the OW triforce cells are never live in the
@@ -408,7 +409,7 @@ void inventory_ring_present(unsigned char player,short x,short y,
 {
     RingView *v;
     if(player>=4u || !ring || !loadout_ring_visible(ring)) return;
-    v=&s_ring_view[player]; v->x=x; v->y=y; v->owned=(unsigned short)(owned&0x81F7u);
+    v=&s_ring_view[player]; v->x=x; v->y=y; v->owned=(unsigned short)(owned&LOADOUT_RING_OWNED_MASK);
     /* The letter and potion occupy one shared cell. Prefer the actual live
      *selection if both ownership bits are present during a discovery update. */
     if((v->owned&0x8080u)==0x8080u) v->owned&=(unsigned short)~0x8000u;
@@ -462,16 +463,18 @@ void inventory_ring_upload_chr(void)
 void inventory_ring_draw(void)
 {
     /* Existing icons, highlight halves and assignment badges only. */
-    render_sprite_entry_t entries[48];
+    render_sprite_entry_t entries[4u*(LOADOUT_RING_MAX_ITEMS+4u)];
     unsigned char p,n=0u;
     static const signed char dx[8]={0,28,40,28,0,-28,-40,-28};
     static const signed char dy[8]={-40,-28,0,28,40,28,0,-28};
+    static const signed char dx12[12]={0,24,42,48,42,24,0,-24,-42,-48,-42,-24};
+    static const signed char dy12[12]={-44,-38,-22,0,22,38,44,38,22,0,-22,-38};
     static const unsigned char angle[9][8]={
         {0},{0},{0,4},{0,3,5},{0,2,4,6},{0,2,3,5,6},
         {0,1,3,4,5,7},{0,1,2,3,5,6,7},{0,1,2,3,4,5,6,7}};
     for(p=0u;p<4u;++p) if(s_ring_mask&(1u<<p)) {
         const RingView *v=&s_ring_view[p];
-        unsigned char slots[8],count=0u,i,s;
+        unsigned char slots[LOADOUT_RING_MAX_ITEMS],count=0u,i,s;
         short cx=(short)(v->x+8),cy=(short)(v->y+8);
         unsigned char progress=v->animation>LOADOUT_RING_ANIM_TICKS?
             LOADOUT_RING_ANIM_TICKS:v->animation;
@@ -480,17 +483,21 @@ void inventory_ring_draw(void)
         /* Highlight spans x-4..x+12 and the badge sits clear of it at
          *x+12..x+20; the uppermost icon must stay below the eight-row NES
          *status strip (Y64). */
-        short target_x=cx<48?48:(cx>200?200:cx);
-        short target_y=cy<112?112:(cy>176?176:cy);
+        short target_x,target_y;
+        for(s=0u;s<16u;++s) if(v->owned&(1u<<s)) slots[count++]=loadout_ring_slot(s);
+        target_x=count>8u?(cx<56?56:(cx>192?192:cx)):(cx<48?48:(cx>200?200:cx));
+        target_y=count>8u?(cy<116?116:(cy>172?172:cy)):(cy<112?112:(cy>176?176:cy));
         cx+=(short)((target_x-cx)*progress/(short)LOADOUT_RING_ANIM_TICKS);
         cy+=(short)((target_y-cy)*progress/(short)LOADOUT_RING_ANIM_TICKS);
-        for(s=0u;s<16u;++s) if(v->owned&(1u<<s)) slots[count++]=s;
         for(i=0u;i<count;++i) {
-            unsigned char a=angle[count][i]; s=slots[i];
-            short x=(short)(cx-4+dx[a]*progress/(short)LOADOUT_RING_ANIM_TICKS);
-            short y=(short)(cy-8+dy[a]*progress/(short)LOADOUT_RING_ANIM_TICKS);
+            unsigned char a=count>8u?(unsigned char)(i*12u/count):angle[count][i]; s=slots[i];
+            short x=(short)(cx-4+(count>8u?dx12[a]:dx[a])*progress/(short)LOADOUT_RING_ANIM_TICKS);
+            short y=(short)(cy-8+(count>8u?dy12[a]:dy[a])*progress/(short)LOADOUT_RING_ANIM_TICKS);
+            const unsigned short attr=loadout_is_spell(s)?
+                (unsigned short)(gg_spell_icon_attr(s)|0x8000u):
+                RENDER_TILE_ATTR_FULL(inv_slot_pal(s),1,0,0,ring_opaque_tile(s));
             ring_entry(&entries[n++],x,y,RENDER_SPRITE_SIZE(1,2),
-                RENDER_TILE_ATTR_FULL(inv_slot_pal(s),1,0,0,ring_opaque_tile(s)));
+                attr);
             if(loadout_same_cell(s,v->highlight)) {
                 unsigned char side;
                 for(side=0u;side<2u;++side)
@@ -913,6 +920,7 @@ static unsigned char slot_to_item(unsigned char slot, unsigned char *tile_out)
  * Coverage: PARTIAL pause ownership and target visibility. Stance: EXTEND. */
 static unsigned char slot_owned(unsigned char slot)
 {
+    if (loadout_is_spell(slot)) return gg_spell_owned(slot);
     switch (slot) {
         case 0x00: return (g_inventory.boomerang_wood || g_inventory.boomerang_magic) ? 1u : 0u;
         case 0x01: return (g_inventory.bombs > 0u) ? 1u : 0u;
@@ -1377,9 +1385,11 @@ static void draw_assignment_box(unsigned char slot, unsigned char pal)
      * assignment markers when focus moves to the actions list. */
     if (!pause_actions_list_focused() && loadout_same_cell(slot, s_cursor_slot))
         return;
-    if ((slot > 8u && slot != 0x0Fu) || !slot_owned(slot) || !hud_inventory_item_selectable(slot))
+    if ((slot > 8u && slot != 0x0Fu && !(gg_active() && loadout_is_spell(slot))) ||
+        !slot_owned(slot) || !hud_inventory_item_selectable(slot))
         return;
-    s = (slot == 0x0Fu) ? 7u : slot;
+    /* Spells have no NES cell; the Gauntlet sheet position replaces it. */
+    s = (slot == 0x0Fu) ? 7u : (slot > 8u ? 0u : slot);
     nes_y = (s < 5u) ? 0x36u : 0x46u;
     nes_x = k_submenu_cursor_xs[s];
     lx = (unsigned short)(nes_x + 0x80u);
@@ -1697,7 +1707,8 @@ void inventory_subscreen_tick(unsigned char joy_state)
     if (!game_profile_is_remix()) {
         hud_move_inventory_item(0u);
         s_cursor_slot = F_ram_0656;
-    } else if (s_cursor_slot > 8u && s_cursor_slot != 0x0Fu) {
+    } else if (s_cursor_slot > 8u && s_cursor_slot != 0x0Fu &&
+               !gg_spell_owned(s_cursor_slot)) {
         s_cursor_slot = F_ram_0656;
     }
 

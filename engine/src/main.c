@@ -27,6 +27,7 @@
 #include "cave_dispatch.h"  /* debate 006 D2: native cave gamemode entry */
 #include "../../src/game/gauntlet/gauntlet_runtime.h"  /* gg_cave_bodies_block (T-436) */
 #include "../../src/game/cave/cave_entrance.h"  /* Tier 0 cave-entrance detect */
+#include "../../src/game/gauntlet/gauntlet_spells.h"   /* B/C spells */
 #include "../../src/game/combat/terrain_query.h"
 #include "../../src/game/combat/collision_dispatch.h"  /* Tier 0 tile-under-Link lookup */
 #include "../../src/game/dungeon/door_state.h"  /* Phase 12.2 promoted */
@@ -253,13 +254,13 @@ static void roomrom_hud_b_item_update(unsigned char native_descriptors)
      * Stance: EXTEND. Only SAT publication is cached: native descriptors
      * still run B then A each frame, after the world object sweep. */
     if (remix && native_descriptors) {
-        if (has_b)
+        if (has_b && !loadout_is_spell(slot))
             native_b_tile = draw_hud_inventory_item(slot, 0x94u, 0x1Fu,
                                                     &native_b_attr);
         if (F_ram_0657)
             native_a_tile = draw_hud_inventory_item(0u, 0x7Cu, 0x1Fu,
                                                     &native_a_attr);
-        if (has_c)
+        if (has_c && !loadout_is_spell(cslot))
             native_c_tile = draw_hud_inventory_item(cslot, 0xACu, 0x1Fu,
                                                     &native_c_attr);
     }
@@ -267,9 +268,10 @@ static void roomrom_hud_b_item_update(unsigned char native_descriptors)
         /* T-172: the sprites only change with the item, its value, the
          * sword, the 8-frame flash phase or the pause edge; recomputing
          * them every frame cost busy rooms ~100 instructions. */
-        const unsigned char c_value = has_c ? F_ram_0657_X(cslot) : 0u;
+        const unsigned char c_value = !has_c ? 0u : loadout_is_spell(cslot) ?
+            (unsigned char)(0xF0u | cslot) : F_ram_0657_X(cslot);
         const unsigned long key = ((unsigned long)(has_b ? slot : 0xFFu) << 24) |
-            ((unsigned long)(has_b ? F_ram_0657_X(slot) : 0u) << 16) |
+            ((unsigned long)(has_b && !loadout_is_spell(slot) ? F_ram_0657_X(slot) : 0u) << 16) |
             ((unsigned long)F_ram_0657 << 8) |
             (unsigned long)((has_c ? cslot : 0xFu) |
                             ((F_ram_0015 >> 3) & 1u) << 4 |
@@ -280,7 +282,10 @@ static void roomrom_hud_b_item_update(unsigned char native_descriptors)
         s_hud_c_value_key = c_value;
         s_hud_b_key_valid = 1u;
     }
-    if (has_b) {
+    if (has_b && loadout_is_spell(slot)) {
+        battr = gg_spell_icon_attr(slot);       /* narrow 8x16 icon */
+        bx = (s16)(item_x + 4);
+    } else if (has_b) {
         if (remix && native_descriptors) {
             tile = native_b_tile;
             attr = native_b_attr;
@@ -296,7 +301,10 @@ static void roomrom_hud_b_item_update(unsigned char native_descriptors)
         aattr = enemy_render_item_sat(tile, attr);
         ax = (s16)(sword_x + ((tile == 0xF3u || (tile >= 0x20u && tile < 0x62u)) ? 4u : 0u));
     }
-    if (has_c) {
+    if (has_c && loadout_is_spell(cslot)) {
+        cattr = gg_spell_icon_attr(cslot);
+        cx = (s16)(0xACu + 4u);
+    } else if (has_c) {
         if (remix && native_descriptors) {
             tile = native_c_tile;
             attr = native_c_attr;
@@ -5959,11 +5967,13 @@ static void mp_player_combat(unsigned char i, unsigned char weapons)
             unsigned char slot = game_profile_is_remix() ? loadout_party_b(i) : F_ram_0656;
             if ((pressed & BUTTON_B) == 0u) {
                 slot = game_profile_is_remix() ? loadout_party_c(i) : loadout_c_slot();
-                if (slot >= 9u || !hud_inventory_item_selectable(slot))
+                if ((slot >= 9u && !loadout_is_spell(slot)) ||
+                    !hud_inventory_item_selectable(slot))
                     slot = 0xFFu;
             }
             item = (slot < 9u) ? (b_item_t)k_inv_cursor_to_b_item[slot]
                               : B_ITEM_NONE;
+            if (loadout_is_spell(slot)) gg_spell_cast(slot, i);   /* Gauntlet spell */
         }
         switch (item) {
         case B_ITEM_BOOMERANG:
@@ -7485,19 +7495,25 @@ void roomrom_debug_tick(void)
             /* T-092: NES WieldItem uses SelectedItemSlot ($656), which the
              * pause subscreen sets; the debug Z cycle only overrides it in a
              * debug session. */
-            if (!g_debug_session) {
-                unsigned char slot = F_ram_0656;
-                s_b_item = (slot < 9u) ? (b_item_t)k_inv_cursor_to_b_item[slot]
-                                       : B_ITEM_NONE;
+            if (!g_debug_session && loadout_is_spell(F_ram_0656)) {
+                gg_spell_cast(F_ram_0656, 0u);          /* Gauntlet spell */
+            } else {
+                if (!g_debug_session) {
+                    unsigned char slot = F_ram_0656;
+                    s_b_item = (slot < 9u) ? (b_item_t)k_inv_cursor_to_b_item[slot]
+                                           : B_ITEM_NONE;
+                }
+                use_inventory_item(s_b_item);
             }
-            use_inventory_item(s_b_item);
         }
         /* T-255: Remix C uses the derived second item slot. The same-frame
          * B+C rule keeps B authoritative (B+C recipes are T-260). */
         if (!g_debug_session && game_profile_is_remix() &&
             remix_c_pressed && input_was_idle && !(pressed & BUTTON_B)) {
             const unsigned char c_slot = loadout_c_slot();
-            if (c_slot < 9u && hud_inventory_item_selectable(c_slot)) {
+            if (loadout_is_spell(c_slot)) {
+                gg_spell_cast(c_slot, 0u);              /* Gauntlet spell */
+            } else if (c_slot < 9u && hud_inventory_item_selectable(c_slot)) {
                 const unsigned char saved_slot = F_ram_0656;
                 F_ram_0656 = c_slot;
                 use_inventory_item((b_item_t)k_inv_cursor_to_b_item[c_slot]);

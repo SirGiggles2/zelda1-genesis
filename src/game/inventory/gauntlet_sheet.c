@@ -11,6 +11,7 @@
 #include "../world/draw_dispatch.h"
 #include "../enemies/enemy_render.h"
 #include "../gauntlet/gauntlet_runtime.h"
+#include "../gauntlet/gauntlet_spells.h"
 #include "../player/fairy_abilities.h"
 #include "../world/render/sprite_render.h"
 #include "../world/render/redux_chr.h"
@@ -38,6 +39,7 @@ void gauntlet_sheet_upload_art(void)
 #define ART_DSPR        6u  /* subscreen bank tile, narrow */
 #define ART_DSPR_MIRROR 7u  /* subscreen bank tile, mirrored 7 px (compass) */
 #define ART_GIA         8u  /* Gauntlet item art, arg = GIA_* index, narrow */
+#define ART_SPELL       9u  /* spell icon (gauntlet_spells.c), narrow */
 
 #define PAL_AUTO 0xFFu
 
@@ -76,6 +78,9 @@ static unsigned char own_map(void) { return (unsigned char)(room_has_map() && !g
 static unsigned char own_gmap(void) { return gg_golden_map(); }
 static unsigned char own_compass(void) { return (unsigned char)(room_has_compass() && !gg_golden_compass()); }
 static unsigned char own_gcompass(void) { return gg_golden_compass(); }
+static unsigned char own_din(void) { return gg_spell_owned(LOADOUT_SLOT_DIN); }
+static unsigned char own_nayru(void) { return gg_spell_owned(LOADOUT_SLOT_NAYRU); }
+static unsigned char own_farore(void) { return gg_spell_owned(LOADOUT_SLOT_FARORE); }
 
 /* Hidden in the Gauntlet (never granted, no use on its floors): food/bait
  * (slot 6), raft (9), letter ($F); bracelet ($E) is never granted either.
@@ -88,6 +93,10 @@ static const GsEntry k_entries[] = {
     { GS_USABLE, 0x05u, ART_SLOT,      0x05u, PAL_AUTO, own_recorder },
     { GS_USABLE, 0x07u, ART_SLOT,      0x07u, PAL_AUTO, own_potion },
     { GS_USABLE, 0x08u, ART_SLOT,      0x08u, PAL_AUTO, own_wand },
+    /* Spells: B/C items with their own 8x16 icons (sprite pals 2/1/0). */
+    { GS_USABLE, LOADOUT_SLOT_DIN,    ART_SPELL, 0u, PAL_AUTO, own_din },
+    { GS_USABLE, LOADOUT_SLOT_NAYRU,  ART_SPELL, 0u, PAL_AUTO, own_nayru },
+    { GS_USABLE, LOADOUT_SLOT_FARORE, ART_SPELL, 0u, PAL_AUTO, own_farore },
     { GS_GEAR, 0u, ART_SWORD,  0u, PAL_AUTO, own_sword },
     { GS_GEAR, 0u, ART_SHIELD, 0u, PAL_AUTO, own_mshield },
     { GS_GEAR, 0u, ART_GIA,    GIA_GSHIELD, PAL_AUTO, own_gshield },
@@ -109,9 +118,11 @@ static const GsEntry k_entries[] = {
 };
 #define GS_ENTRY_COUNT ((unsigned char)(sizeof k_entries / sizeof k_entries[0]))
 
-/* ITEMS box: 4 cells a row, 2 rows; GEAR box: 2 rows of up to 8. */
+/* ITEMS box: 4 cells a row, 3 rows (seven NES items + three spells);
+ * GEAR box: 2 rows of up to 8. */
 #define GS_ITEM_COLS 4u
-#define GS_ITEM_MAX  8u
+#define GS_ITEM_ROWS 3u
+#define GS_ITEM_MAX  (GS_ITEM_COLS * GS_ITEM_ROWS)
 #define GS_GEAR_MAX  16u
 /* Four tier pairs never show together (magical/gold shield, ring/purple
  * tunic, map/golden map, compass/golden compass): at most GEAR_MAX gear. */
@@ -128,8 +139,11 @@ _Static_assert(sizeof k_entries / sizeof k_entries[0] <= GS_ITEM_MAX + GS_GEAR_M
 #define COL_ITEM_RIGHT 31u
 #define COL_ACT_TEXT   2u
 static const unsigned char k_act_rows[PAUSE_ACTION_COUNT] = { 5u, 7u, 9u, 11u };
-static const unsigned char k_item_rows[2] = { 5u, 8u };     /* sprite top rows */
-static const unsigned char k_letter_rows[2] = { 7u, 10u };
+/* Sprite rows 4-5, 7-8, 10-11 inside the 3..12 box; the B/C letter sits in
+ * the gap column right of its cell, on the cell's lower row. */
+static const unsigned char k_item_rows[GS_ITEM_ROWS] = { 4u, 7u, 10u };     /* sprite top rows */
+static const unsigned char k_letter_rows[GS_ITEM_ROWS] = { 5u, 8u, 11u };
+#define LETTER_COL_OFF 2u
 #define ITEM_COL0      19u   /* cells at cols 19,22,25,28 (16 px + 8 px gap) */
 #define ITEM_COL_STEP  3u
 static const unsigned char k_gear_rows[2] = { 15u, 18u };
@@ -177,11 +191,13 @@ static unsigned char sel(const unsigned char *slots, unsigned char n, unsigned c
 
 unsigned char gauntlet_sheet_enter_row(unsigned char row)
 {
-    unsigned char slots[GS_ITEM_MAX], n = usable_layout(slots), pass, c;
-    for (pass = 0u; pass < 2u; ++pass, row ^= 1u)
+    unsigned char slots[GS_ITEM_MAX], n = usable_layout(slots), pass, c, r;
+    for (pass = 0u; pass < GS_ITEM_ROWS; ++pass) {
+        r = (unsigned char)((row + pass) % GS_ITEM_ROWS);
         for (c = 0u; c < GS_ITEM_COLS; ++c)
-            if (sel(slots, n, (unsigned char)(row * GS_ITEM_COLS + c)))
-                return slots[row * GS_ITEM_COLS + c];
+            if (sel(slots, n, (unsigned char)(r * GS_ITEM_COLS + c)))
+                return slots[r * GS_ITEM_COLS + c];
+    }
     return 0xFFu;
 }
 
@@ -213,12 +229,18 @@ unsigned char gauntlet_sheet_move(unsigned char slot, unsigned char dir)
             if (sel(slots, n, (unsigned char)(row + c))) return slots[row + c];
         }
     } else if (dir & 0x03u) {
-        row = (unsigned char)(row ? 0u : GS_ITEM_COLS);
-        for (d = 0u; d < GS_ITEM_COLS; ++d) {
-            if (col >= d && sel(slots, n, (unsigned char)(row + col - d)))
-                return slots[row + col - d];
-            if (d && col + d < GS_ITEM_COLS && sel(slots, n, (unsigned char)(row + col + d)))
-                return slots[row + col + d];
+        /* Up/Down: the next row with a selectable cell, wrapping. */
+        unsigned char step, r = (unsigned char)(row / GS_ITEM_COLS);
+        for (step = 1u; step < GS_ITEM_ROWS; ++step) {
+            r = (unsigned char)((dir & 0x01u) ? (r + GS_ITEM_ROWS - 1u) % GS_ITEM_ROWS
+                                              : (r + 1u) % GS_ITEM_ROWS);
+            row = (unsigned char)(r * GS_ITEM_COLS);
+            for (d = 0u; d < GS_ITEM_COLS; ++d) {
+                if (col >= d && sel(slots, n, (unsigned char)(row + col - d)))
+                    return slots[row + col - d];
+                if (d && col + d < GS_ITEM_COLS && sel(slots, n, (unsigned char)(row + col + d)))
+                    return slots[row + col + d];
+            }
         }
     }
     return slot;
@@ -279,8 +301,11 @@ static void draw_art(const GsEntry *e, short x, short y)
     case ART_GIA:
         emit((short)(x + 4), y, enemy_render_item_sat(gia_nes_tile(e->arg), k_gia_subpal[e->arg]));
         return;
+    case ART_SPELL:
+        emit((short)(x + 4), y, gg_spell_icon_attr(e->slot));
         return;
     default:   /* mirrored compass: right half 7 px over (inventory_render.c draw_uw_item) */
+        a = RENDER_TILE_ATTR_FULL(e->pal, 0, 0, 0, ROOMROM_SUBSCREEN_SPRITE_TILE_BASE + e->arg);
         emit(x, y, a); emit((short)(x + 7), y, (unsigned short)(a | 0x0800u));
         return;
     }
@@ -346,7 +371,8 @@ static void letter(unsigned short *c, unsigned char row, unsigned char slot,
     unsigned char slots[GS_ITEM_MAX], n = usable_layout(slots), p = cell_index(slot, slots, n);
     if (p == 0xFFu || !hud_inventory_item_selectable(slot) ||
         k_letter_rows[p / GS_ITEM_COLS] != row) return;
-    c[ITEM_COL0 + (p % GS_ITEM_COLS) * ITEM_COL_STEP + off] = inventory_pause_tile(glyph, 1u);
+    (void)off;   /* B and C never share a cell: one letter column */
+    c[ITEM_COL0 + (p % GS_ITEM_COLS) * ITEM_COL_STEP + LETTER_COL_OFF] = inventory_pause_tile(glyph, 1u);
 }
 
 void gauntlet_sheet_row(unsigned char row, unsigned short *c)
@@ -370,7 +396,7 @@ void gauntlet_sheet_row(unsigned char row, unsigned short *c)
             const char *s = pause_actions_label(i, &focused);
             text(c, COL_ACT_TEXT, s, focused);
         }
-    if (row == k_letter_rows[0] || row == k_letter_rows[1]) {
+    if (row == k_letter_rows[0] || row == k_letter_rows[1] || row == k_letter_rows[2]) {
         if (game_profile_is_remix()) {
             const unsigned char b = F_ram_0656, cs = loadout_c_slot();
             letter(c, row, b, 0u, 0x0Bu);

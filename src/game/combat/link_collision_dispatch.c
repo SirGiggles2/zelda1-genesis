@@ -8,6 +8,8 @@
 
 #include "../room/mausoleum.h"
 #include "link_collision_dispatch.h"
+#include "../gauntlet/gauntlet_spells.h"   /* Nayru's Love, Din's Fire */
+#include "../gauntlet/gauntlet_boss.h"   /* late-floor boss damage */
 #include <stdint.h>
 #include "platform_abi.h"
 #include "combat_state.h"      /* MON_TYPE, ROOM_KILL_COUNT,
@@ -63,6 +65,7 @@ static const unsigned char k_obj_type_to_damage_points[93] = {
 void link_collision_link_be_harmed(unsigned int monster_slot)
 {
     /* drain at link_collision_runtime.c:6-46. */
+    if (gg_nayru_active()) return;   /* Gauntlet Nayru's Love: no damage */
     if ((unsigned char)MON_TYPE(monster_slot) != 0x2Eu) {
         core_play_sample(8u);
     }
@@ -113,6 +116,9 @@ void link_collision_begin_shove(unsigned int monster_slot)
 {
     /* drain at link_collision_runtime.c:130-179. */
     const unsigned int weapon_slot = (unsigned int)COMBAT_WEAPON_SLOT;
+    /* Fire, Dynamite and combo hazards enter this owner directly. Nayru
+     * protects the loaded player here too, without suppressing foe shove. */
+    if (weapon_slot == 0u && gg_nayru_active()) return;
     if (monster_slot < 0x0Du) {
         if ((unsigned char)MON_INVINCIBILITY(monster_slot) &
             (unsigned char)COMBAT_DAMAGE_TYPE) {
@@ -188,6 +194,7 @@ void link_collision_harm_link(unsigned int monster_slot)
 {
     /* drain at link_collision_runtime.c:48-58. */
     if (mausoleum_boss_contact(monster_slot)) return;
+    if (gg_nayru_active()) return;   /* Gauntlet Nayru's Love: no harm, no shove */
     link_collision_begin_shove(monster_slot);
     COMBAT_HARM_FLAG =
         (uint8_t)((unsigned char)COMBAT_HARM_FLAG + 1u);
@@ -196,6 +203,7 @@ void link_collision_harm_link(unsigned int monster_slot)
      * MON_TYPE values are constrained to defined enemy types <= 92. */
     unsigned char tbl = k_obj_type_to_damage_points[mtype];
     if (mtype == 0x1Eu && (mausoleum_guard(monster_slot) || mausoleum_boss_role(monster_slot))) tbl *= 2u;
+    tbl = gg_boss_scale_damage(mtype, tbl);
     COMBAT_THRESHOLD_X = (uint8_t)(tbl & 0x0Fu);
     COMBAT_THRESHOLD_Y = (uint8_t)(tbl & 0xF0u);
     link_collision_link_be_harmed(monster_slot);
@@ -400,6 +408,9 @@ static inline __attribute__((always_inline)) unsigned char check_monster_weapon_
             collision_check_monster_bomb_or_fire_collision(monster_slot, 17u);
         else
             COMBAT_THRESHOLD_X = 14u;
+        /* Gauntlet Din's Fire ring, after the NES fire slots. */
+        if (melee_only == 0u && player == 0u && gg_din_live())
+            collision_check_monster_din_fire(monster_slot);
         }
         if ((unsigned char)OBJ_STATE(13u) == 2u)
             collision_check_monster_sword_collision(monster_slot, 13u);

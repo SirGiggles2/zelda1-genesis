@@ -64,7 +64,7 @@ void item_ring_tick(unsigned char enabled)
             return;
         }
         for(slot=0u;slot<16u;slot++)
-            if(hud_inventory_item_selectable(slot))owned|=(unsigned short)(1u<<slot);
+            if(hud_inventory_item_selectable(loadout_ring_slot(slot)))owned|=(unsigned short)(1u<<slot);
     }
     for(i=0u;i<4u;i++) {
         unsigned char b=loadout_party_b(i),c=loadout_party_c(i);
@@ -106,7 +106,7 @@ void item_ring_refresh(void)
     for(i=0u;i<g_player_count;i++)if(item_ring_player_browsing(i))break;
     if(i==g_player_count)return;
     for(slot=0u;slot<16u;slot++)
-        if(hud_inventory_item_selectable(slot))owned|=(unsigned short)(1u<<slot);
+        if(hud_inventory_item_selectable(loadout_ring_slot(slot)))owned|=(unsigned short)(1u<<slot);
     for(i=0u;i<g_player_count;i++)
         inventory_ring_present(i,PLAYER(i).x,PLAYER(i).y,&g_item_rings[i],
             loadout_party_b(i),loadout_party_c(i),owned);

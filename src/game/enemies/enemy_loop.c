@@ -23,6 +23,7 @@
 #include "../room/mausoleum.h"
 #include "../gauntlet/gauntlet_runtime.h"
 #include "../gauntlet/gauntlet_clear_drop.h"
+#include "../gauntlet/gauntlet_boss.h"
 #include "../room/mausoleum_boss.h"
 #include "enemy_loop.h"
 #include "../room/room_dispatch.h"
@@ -81,6 +82,7 @@ static void native_init_obj_hp(unsigned int slot, unsigned char type)
     } else {
         MON_HP(slot) = (unsigned char)(packed & 0xF0u);
     }
+    MON_HP(slot) = gg_boss_scale_hp(type, (unsigned char)MON_HP(slot));
 }
 
 /* NES Z_07.asm:5213 ObjectTypeToAttributes — 95 bytes, indexed by
@@ -2009,6 +2011,8 @@ void enemy_loop_tick(void)
     /* Gauntlet room-clear small prize, after the all-dead trigger above. */
     if (gg_active())
         gg_clear_drop_tick();
+    if (gg_active())
+        gg_boss_tick();
 }
 
 void enemy_loop_force_spawn_slow_octorock(unsigned int slot,

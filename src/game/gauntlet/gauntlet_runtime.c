@@ -14,6 +14,7 @@
 #include "gauntlet_layout.h"
 #include "gauntlet_catalog.h"
 #include "gauntlet_save.h"
+#include "gauntlet_spells.h"
 #include "../../state/scene_workspace.h"
 #include "../../state/inventory.h"
 #include "../../state/loadout.h"
@@ -129,6 +130,10 @@ static unsigned char menu_buttons(void)
  * dynamite / light arrow; extras bit 0x40 is dynamite's. */
 #define AW_BAG_QUIVER 0x62u
 #define X_BAG_QUIVER 0x80u
+/* Spells (Remix): B/C items, ownership in GG_FLAG_SPELLS, not the extras. */
+#define AW_DIN 0x63u
+#define AW_NAYRU 0x64u
+#define AW_FARORE 0x65u
 
 typedef struct {
     GgRunState run;
@@ -216,6 +221,7 @@ static void fresh_inventory(void)
     g_fairy_rewards = 0u;
     GG_FLAG_GLASS = 0u;
     GG_FLAG_GOLD = 0u;
+    gg_spell_reset();
     fairy_actions_reset();
     /* nes_ram_seed_inventory_hearts copies the native heart cache back at
      * level start; keep both owners equal (death left the cache empty). */
@@ -249,6 +255,7 @@ static void floor_begin(GgWork *w, unsigned char floor, unsigned char resume)
     F_ram_0010_R = theme;
     F_ROOM_ID_ALT = 0xFFu;      /* no overworld return room inside a floor */
     w->run.in_crypt = 0u;
+    gg_spell_cancel();
     roomrom_main_set_quest(tq);
 }
 
@@ -289,6 +296,7 @@ static void save_run(GgWork *w)
     for (i = 0u; i < 256u; ++i) b[n++] = RAM(0x06FFu + i); /* native_ram bulk:dyn_range */
     b[n++] = w->entry_extra;
     b[n++] = live_extra();
+    b[n++] = GG_FLAG_SPELLS;   /* appended: older records read 0 = none */
     (void)gg_save_store(w->run.slot, b);
 }
 
@@ -324,6 +332,8 @@ static unsigned char load_run(GgWork *w)
     for (i = 0u; i < 256u; ++i) RAM(0x06FFu + i) = b[n++]; /* native_ram bulk:dyn_range */
     w->entry_extra = b[n++];
     apply_extra(b[n++]);
+    GG_FLAG_SPELLS = (unsigned char)(b[n++] & (game_profile_is_remix() ? GG_SPELL_ALL : 0u));
+    gg_spell_cancel();
     g_inventory.heart_values = INV(0x066Fu);
     g_inventory.heart_partial = INV(0x0670u);
     inventory_sync_from_native();
@@ -419,6 +429,9 @@ static const char *award_name(unsigned char a)
     case AW_DYNAMITE: return "DYNAMITE";
     case AW_BAG_QUIVER: return "BAG AND QUIVER";
     case AW_LIGHT_ARROW: return "LIGHT ARROW";
+    case AW_DIN: return "DINS FIRE";
+    case AW_NAYRU: return "NAYRUS LOVE";
+    case AW_FARORE: return "FARORES WIND";
     default: return "?";
     }
 }
@@ -441,6 +454,9 @@ static unsigned char useful_for(const GgInv *pv, unsigned char x, unsigned char 
     case AW_DRING: return (unsigned char)!(x & X_DRING);
     case AW_DYNAMITE: return (unsigned char)(remix && !(x & X_DYNAMITE));
     case AW_BAG_QUIVER: return (unsigned char)(remix && !(x & X_BAG_QUIVER));
+    case AW_DIN: return (unsigned char)(remix && !(GG_FLAG_SPELLS & GG_SPELL_DIN));
+    case AW_NAYRU: return (unsigned char)(remix && !(GG_FLAG_SPELLS & GG_SPELL_NAYRU));
+    case AW_FARORE: return (unsigned char)(remix && !(GG_FLAG_SPELLS & GG_SPELL_FARORE));
     case AW_SWORD_UP: return (unsigned char)(v.sword < (game_profile_is_remix() ? 4u : 3u));
     case AW_MASTER: return (unsigned char)(game_profile_is_remix() && v.sword < 4u);
     case AW_PURPLE: return (unsigned char)(game_profile_is_remix() && v.ring < 3u);
@@ -486,6 +502,9 @@ static void give(unsigned char a)
     case AW_DRING: apply_extra((unsigned char)(live_extra() | X_DRING)); break;
     case AW_DYNAMITE: apply_extra((unsigned char)(live_extra() | X_DYNAMITE)); break;
     case AW_BAG_QUIVER: apply_extra((unsigned char)(live_extra() | X_BAG_QUIVER)); break;
+    case AW_DIN: GG_FLAG_SPELLS = (unsigned char)(GG_FLAG_SPELLS | GG_SPELL_DIN); break;
+    case AW_NAYRU: GG_FLAG_SPELLS = (unsigned char)(GG_FLAG_SPELLS | GG_SPELL_NAYRU); break;
+    case AW_FARORE: GG_FLAG_SPELLS = (unsigned char)(GG_FLAG_SPELLS | GG_SPELL_FARORE); break;
     case AW_LIGHT_ARROW: INV(0x0659u) = 3u; break;   /* InvArrow 3: light arrow */
     case 0x0Cu: case 0x15u: break;   /* raft / letter: never granted */
     case GG_IT_ARROWS:               /* never a big award: a bow instead */
@@ -642,7 +661,8 @@ static void build_reward(GgWork *w)
         GG_IT_BOOMERANG, GG_IT_MBOOMERANG, GG_IT_BOW, GG_IT_SARROWS,
         GG_IT_BCANDLE, GG_IT_RCANDLE, GG_IT_WAND, GG_IT_BOOK, GG_IT_LADDER,
         GG_IT_MKEY, GG_IT_RECORDER, GG_IT_HEART, AW_GLASS, AW_BOOTS, AW_SPIN,
-        AW_POTION_UP, AW_GMAP, AW_GCOMPASS, AW_DRING, AW_BAG_QUIVER, AW_DYNAMITE
+        AW_POTION_UP, AW_GMAP, AW_GCOMPASS, AW_DRING, AW_BAG_QUIVER, AW_DYNAMITE,
+        AW_DIN, AW_NAYRU, AW_FARORE
     };
     GgInv live;
     static const unsigned char bundles[] = { AW_BOMBS_FULL, AW_RUPEES_100, AW_RED_POTION, AW_HEARTS };
@@ -1015,6 +1035,7 @@ static void draw_cursor(GgWork *w)
 
 static void open_menu(GgWork *w, unsigned char kind)
 {
+    gg_spell_cancel();   /* every run screen ends live spell effects */
     /* T-440: any run screen opened in the crypt (reward, death, pause
      * Save and Quit) leaves it: the boss family and cave state go now, as
      * the stairs walk-out would, so no crypt owner survives into the next
@@ -1275,6 +1296,7 @@ void gg_play_tick(unsigned char room, short link_x, short link_y, unsigned char 
     GgWork *w;
     if (!g_gg_active || !(w = work())) return;
     w->run.frames++;
+    gg_spell_tick();
     if (w->run.in_crypt && F_ram_0010_R == 0u && cave_current_id() == 0u &&
         room != 0x41u && GAME_MODE == 0x05u) {
         /* Crypt floors never open the overworld: back to the graveyard. */
@@ -1325,6 +1347,15 @@ void gg_play_tick(unsigned char room, short link_x, short link_y, unsigned char 
         }
     }
     (void)link_x; (void)link_y; (void)link_dir;
+}
+
+/* Farore's Wind (gauntlet_spells.c): only inside a floor, in play, never
+ * in the Gold Armos crypt and not from the start room itself. */
+unsigned char gg_floor_warp_ok(void)
+{
+    GgWork *w = g_gg_active ? work() : 0;
+    return (unsigned char)(w && !w->run.in_crypt && GAME_MODE == 0x05u &&
+                           F_ram_0010_R != 0u && (unsigned char)F_ram_00EB_R != w->floor.start);
 }
 
 unsigned char gg_shop_room(void)

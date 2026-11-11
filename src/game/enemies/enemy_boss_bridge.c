@@ -42,6 +42,7 @@
 #include "world/sprite_dispatch.h"    /* sprite_anim_advance_and_fetch */
 #include "world/draw_dispatch.h"      /* draw_write_boss_sprite */
 #include "core/core_dispatch.h"       /* core_set_type_and_clear_object */
+#include "gauntlet/gauntlet_boss.h"
 
 /* Forward declarations of drained twins. Bodies in src/oracle/enemies/. */
 extern unsigned int enrt_gel_move_splitting(unsigned int slot);
@@ -205,11 +206,15 @@ void c_aquamentus_shoot(unsigned int slot)
         /* STA Aquamentus_ObjFireballOffset, Y with ShootFireball's Y: the
          * new slot, or 0 when none was free (the NES then writes slot 0's
          * cell; the old EmptyMonsterSlot read reused a stale slot, T-171). */
-        ENEMY_BOUNCE_FLAGS(enrt_shoot_fireball_55(slot)) = 0x00u;
+        unsigned int shot = enrt_shoot_fireball_55(slot);
+        if (shot != 0u || gg_boss_tier() == 0u) ENEMY_BOUNCE_FLAGS(shot) = 0x00u;
         /* Lower fireball (offset $01 = drift down). */
-        ENEMY_BOUNCE_FLAGS(enrt_shoot_fireball_55(slot)) = 0x01u;
+        shot = enrt_shoot_fireball_55(slot);
+        if (shot != 0u || gg_boss_tier() == 0u) ENEMY_BOUNCE_FLAGS(shot) = 0x01u;
         /* Upper fireball (offset $FF = drift up). */
-        ENEMY_BOUNCE_FLAGS(enrt_shoot_fireball_55(slot)) = 0xFFu;
+        shot = enrt_shoot_fireball_55(slot);
+        if (shot != 0u || gg_boss_tier() == 0u) ENEMY_BOUNCE_FLAGS(shot) = 0xFFu;
+        gg_boss_volley(slot, 0x55u);
         return;
     }
 
@@ -281,5 +286,6 @@ void c_aquamentus_draw(unsigned int slot)
 void c_shoot_fireball(unsigned int dir, unsigned int slot)
 {
     extern unsigned int enrt_shoot_fireball(unsigned int type, unsigned int source_slot);
-    enrt_shoot_fireball(dir, slot);
+    if (enrt_shoot_fireball(dir, slot) != 0u)
+        gg_boss_volley(slot, (unsigned char)dir);
 }

@@ -359,6 +359,8 @@ ROOMROM_C_SOURCES = [
     ("src/game/gauntlet/gauntlet_runtime.c", "gauntlet_runtime.o"),
     ("src/game/gauntlet/gauntlet_save.c", "gauntlet_save.o"),
     ("src/game/gauntlet/gauntlet_clear_drop.c", "gauntlet_clear_drop.o"),
+    ("src/game/gauntlet/gauntlet_spells.c", "gauntlet_spells.o"),
+    ("src/game/gauntlet/gauntlet_boss.c", "gauntlet_boss.o"),
     ("src/game/gauntlet/generated/gauntlet_catalog.c", "gauntlet_catalog.o"),
     # Task 5.8.1: candle fire projectile (slot 8)
     # Phase 12.2 family 3: items promoted to src/game/items/.
